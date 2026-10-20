@@ -2,10 +2,9 @@ package torch
 
 import (
 	"context"
+	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	"testing"
 	"time"
-
-	"github.com/openabstractions/abstraction-resource/go/gpufault"
 )
 
 // resettingRig is a rig whose driver reset and whose adapter is not back.

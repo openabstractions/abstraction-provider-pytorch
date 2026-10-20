@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 )
 
@@ -53,7 +54,7 @@ func TestLiveTorchImageOnTheCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := testwait.ContextFrom(t, context.Background())
 	defer cancel()
 	go h.Run(ctx)
 	image, route := h.ImageEngine()

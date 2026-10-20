@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	contentdigest "github.com/openabstractions/abstraction-storage/go/digest"
 )
@@ -204,9 +205,14 @@ func installWheel(whl, site, venv string) error {
 			if err := os.MkdirAll(root, 0o700); err != nil {
 				return err
 			}
-			same, _ := identity.SameFile(dir, root)
-			inside, err := identity.Within(dir, root)
-			if err != nil || !same && !inside {
+			// The destination's folder is root or lies inside it, as the
+			// volume decides; a folder it cannot place is refused.
+			folder, top := fileid.PlaceOfKey(dir), fileid.PlaceOfKey(root)
+			inside, err := folder.Same(top)
+			if err == nil && !inside {
+				inside, err = folder.In(top)
+			}
+			if err != nil || !inside {
 				return fmt.Errorf("%s holds %s, outside %s", whl, name, root)
 			}
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -289,15 +295,17 @@ func readRecord(r *zip.ReadCloser, distInfo string) (map[string]recordRow, error
 // the venv's interpreter.
 var venvOwned = []string{"pyvenv.cfg", "Scripts/python.exe", "Scripts/pythonw.exe", "bin/python", "bin/python3"}
 
-// venvOwnedFile is the venvOwned file dest names, by name or, where both
-// exist, by file identity (an 8.3 alias included); empty for none.
+// venvOwnedFile is the venvOwned file dest names, by name or as the volume
+// decides (fileid.Place.Same: file identity where both exist, an 8.3 alias
+// included); empty for none. A pair the volume cannot answer counts as the
+// owned file, and the wheel entry is refused.
 func venvOwnedFile(dest, venv string) string {
 	for _, p := range venvOwned {
 		owned := filepath.Join(venv, filepath.FromSlash(p))
 		if identity.SamePathName(dest, owned) {
 			return p
 		}
-		if same, err := identity.SameFile(dest, owned); err == nil && same {
+		if same, err := fileid.PlaceOfKey(dest).Same(fileid.PlaceOfKey(owned)); err != nil || same {
 			return p
 		}
 	}

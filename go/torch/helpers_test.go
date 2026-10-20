@@ -1,6 +1,7 @@
 package torch
 
 import (
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	"context"
 	"runtime"
 	"slices"
@@ -62,7 +63,7 @@ type gpuRig struct {
 // fault's record through nextFault, which closes the window.
 func newGPURig(t *testing.T) *gpuRig {
 	t.Helper()
-	within := time.Until(testWaitEnd(t))
+	within := testwait.Remaining(t)
 	r := &gpuRig{source: gpuEvents{events: make(chan gpufault.Event)}, faults: make(chan gpufault.Fault, 4), probeOK: true}
 	guard, err := gpufault.New(gpufault.Options{
 		Records: r.source, Settle: 100 * time.Millisecond, Window: within, Grace: within,
@@ -105,7 +106,7 @@ func (r *gpuRig) nextFault(t *testing.T) gpufault.Fault {
 	select {
 	case f := <-r.faults:
 		return f
-	case <-time.After(time.Until(testWaitEnd(t))):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("no fault was recorded")
 		return gpufault.Fault{}
 	}
@@ -117,7 +118,7 @@ func (r *gpuRig) nextFault(t *testing.T) gpufault.Fault {
 // quarantine, and the test fails at its own deadline (RES-G2).
 func (r *gpuRig) releaseAfterClassifying(t *testing.T, leases *fakeLeases) {
 	leases.beforeRelease = func() {
-		end := testWaitEnd(t)
+		end := testwait.Deadline(t)
 		for len(r.guard.Quarantined()) == 0 {
 			if time.Now().After(end) {
 				t.Error("the lease was released before the request was classified")
@@ -128,20 +129,9 @@ func (r *gpuRig) releaseAfterClassifying(t *testing.T, leases *fakeLeases) {
 	}
 }
 
-// testWaitEnd is when a wait on the engine gives up. Host load sets how long
-// an engine takes to start or stop; the wait ends a twentieth before the
-// test's own deadline, so the failure still names what it waited on.
-func testWaitEnd(t *testing.T) time.Time {
-	t.Helper()
-	if end, ok := t.Deadline(); ok {
-		return time.Now().Add(time.Until(end) * 19 / 20)
-	}
-	return time.Now().Add(10 * time.Minute) // go test -timeout=0
-}
-
 func waitUntil(t *testing.T, ok func() bool) {
 	t.Helper()
-	deadline := testWaitEnd(t)
+	deadline := testwait.Deadline(t)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition not reached")
@@ -313,7 +303,7 @@ var testCaller = inference.Subject{Account: "S-1-5-21-test", Program: `C:\OA\ope
 // awaitVideo observes op until its status is one of want.
 func awaitVideo(t *testing.T, h *Host, op string, want ...wire.VideoState) wire.VideoObservation {
 	t.Helper()
-	deadline := testWaitEnd(t)
+	deadline := testwait.Deadline(t)
 	for {
 		observed := h.VideoServer().Observe(context.Background(), testCaller, op)
 		if slices.Contains(want, observed.Status) {

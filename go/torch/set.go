@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-provider-kit/go/modeloffers"
 	"path"
 	"path/filepath"
 	"slices"
@@ -146,7 +147,7 @@ var TorchModelSets = []TorchModelSet{HummingbirdXTI2VTorch, Flux2Klein4BTorch, F
 // TorchImageSets are the image sets the package offers, in the order its
 // models.json lists them.
 func TorchImageSets() []TorchModelSet {
-	doc, err := registration.DecodeModelOffers(imageOffersJSON)
+	doc, err := modeloffers.DecodeFiles(imageOffersJSON, imageOfferDetailsJSON)
 	if err != nil {
 		return nil
 	}
@@ -287,6 +288,9 @@ const (
 //go:embed models.json
 var imageOffersJSON []byte
 
+//go:embed model-details.json
+var imageOfferDetailsJSON []byte
+
 // These Git blob IDs are the additional publisher checks for tokenizer files
 // whose SHA-256 was recorded after the Git blob matched.
 var imageTokenizerGitBlobs = map[string]string{
@@ -302,7 +306,7 @@ var imageTokenizerGitBlobs = map[string]string{
 var imageOfferFiles = decodeImageOfferFiles()
 
 func decodeImageOfferFiles() map[string][]VideoModelFile {
-	doc, err := registration.DecodeModelOffers(imageOffersJSON)
+	doc, err := modeloffers.DecodeFiles(imageOffersJSON, imageOfferDetailsJSON)
 	if err != nil {
 		panic(fmt.Errorf("decode embedded PyTorch model offers: %w", err))
 	}
@@ -321,8 +325,9 @@ func decodeImageOfferFiles() map[string][]VideoModelFile {
 			panic(fmt.Errorf("invalid engine, modality or license for PyTorch model offer %q", offer.Model))
 		}
 		files := make([]VideoModelFile, 0, len(offer.Files))
-		for _, f := range offer.Files {
-			file, err := imageOfferFile(offer.Model, offer.License, f)
+		details := doc.Of(offer)
+		for i, f := range offer.Files {
+			file, err := imageOfferFile(offer.Model, offer.License, f, modeloffers.FilePath(details, i))
 			if err != nil {
 				panic(fmt.Errorf("PyTorch model offer %q: %w", offer.Model, err))
 			}
@@ -344,7 +349,7 @@ func torchImageFiles(model string) []VideoModelFile {
 	return files
 }
 
-func imageOfferFile(model, license string, f registration.OfferFile) (VideoModelFile, error) {
+func imageOfferFile(model, license string, f registration.OfferFile, readPath string) (VideoModelFile, error) {
 	if len(f.Sources) != 1 || f.Sources[0].Scheme != "https" || f.Sources[0].Credential != "" {
 		return VideoModelFile{}, fmt.Errorf("file %q requires one HTTPS source without credentials", f.Name)
 	}
@@ -372,8 +377,8 @@ func imageOfferFile(model, license string, f registration.OfferFile) (VideoModel
 	if len(locators) == 0 {
 		return VideoModelFile{}, fmt.Errorf("unknown role %q for file %q", f.Role, f.Name)
 	}
-	if f.Path != locators[len(locators)-1] {
-		return VideoModelFile{}, fmt.Errorf("file %q has path %q; the engine reads it at %q", f.Name, f.Path, locators[len(locators)-1])
+	if readPath != locators[len(locators)-1] {
+		return VideoModelFile{}, fmt.Errorf("file %q has path %q; the engine reads it at %q", f.Name, readPath, locators[len(locators)-1])
 	}
 	if filePath == locators[len(locators)-1] {
 		filePath = ""

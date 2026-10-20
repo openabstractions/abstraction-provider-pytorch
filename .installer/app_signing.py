@@ -92,8 +92,8 @@ def artifact_name(kind, version, attempt, round='installer'):
     return f'{kind}-unsigned-{ROUNDS[round]}{version}-{attempt}'
 
 
-def signed_name(repository, version, attempt):
-    return f'app-signed-{repository.split("/")[1]}-{version}-{attempt}'
+def signed_name(repository, version, attempt, round='installer'):
+    return f'app-signed-{repository.split("/")[1]}-{ROUNDS[round]}{version}-{attempt}'
 
 
 def login(run, role):
@@ -283,7 +283,7 @@ def sign_files(admission, unsigned, signed, signtool, *, relay=None, policy=None
     return record
 
 
-def accept(run_id, artifact_id, digest, version, out, *, repository, source, api=gh_api):
+def accept(run_id, artifact_id, digest, version, out, *, repository, source, round='installer', api=gh_api):
     """In the app repository: admit redist's signed release for this repository and commit."""
     if not (VERSION.fullmatch(version) and HEX.fullmatch(digest) and SHA.fullmatch(source)):
         raise ValueError('acceptance needs an X.Y.Z version, a SHA-256 digest and this commit')
@@ -298,7 +298,7 @@ def accept(run_id, artifact_id, digest, version, out, *, repository, source, api
         raise ValueError('signing run is not a successful owner run of redist app-signing on main')
     artifact = api(f'repos/{SIGNING_REPOSITORY}/actions/artifacts/{artifact_id}')
     if (artifact.get('id') != artifact_id or artifact.get('expired') is not False
-            or artifact.get('name') != signed_name(repository, version, attempt)
+            or artifact.get('name') != signed_name(repository, version, attempt, round)
             or artifact.get('digest') != 'sha256:' + digest
             or (artifact.get('workflow_run') or {}).get('id') != run_id):
         raise ValueError('signed artifact differs from the signing run')
@@ -427,8 +427,9 @@ def main(argv=None):
     elif args.command == 'sign-files':
         sign_files(json.loads(args.admission.read_text(encoding='utf-8')), args.unsigned, args.signed, args.signtool)
     else:
+        round = 'linux' if args.linux_built else 'worker' if args.worker_built else 'installer'
         record = accept(args.run, args.artifact, args.digest, args.version, args.out,
-                        repository=os.environ['GITHUB_REPOSITORY'], source=os.environ['GITHUB_SHA'])
+                        repository=os.environ['GITHUB_REPOSITORY'], source=os.environ['GITHUB_SHA'], round=round)
         if args.linux_built:
             linux_accepted(record, args.out, args.linux_built)
         elif args.worker_built:

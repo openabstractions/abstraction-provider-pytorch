@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	"github.com/openabstractions/abstraction-provider-kit/go/testsupport"
@@ -56,7 +57,7 @@ func newNetworkWitness(t *testing.T) *networkWitness {
 			if err != nil {
 				return
 			}
-			_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			_ = c.SetReadDeadline(testwait.Deadline(t))
 			b, _ := io.ReadAll(io.LimitReader(c, int64(len(sentinel))))
 			c.Close()
 			if string(b) == sentinel {
@@ -115,7 +116,7 @@ func (w *networkWitness) mark(t *testing.T) {
 	for name, marks := range map[string]chan struct{}{"tcp": w.tcpMarks, "udp": w.udpMarks} {
 		select {
 		case <-marks:
-		case <-time.After(5 * time.Second):
+		case <-testwait.After(t):
 			t.Fatalf("the %s witness never saw the test's own sentinel", name)
 		}
 	}

@@ -3,6 +3,7 @@ package torch
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/openabstractions/abstraction-provider-kit/go/modeloffers"
 	"os"
 	"strings"
 	"testing"
@@ -40,7 +41,6 @@ func modelSetsDocument() ([]byte, error) {
 		Name     string   `json:"name"`
 		Artifact artifact `json:"artifact"`
 		Sources  []source `json:"sources"`
-		Path     string   `json:"path"`
 	}
 	type set struct {
 		Model      string   `json:"model"`
@@ -50,16 +50,25 @@ func modelSetsDocument() ([]byte, error) {
 		License    string   `json:"license"`
 		Files      []file   `json:"files"`
 	}
+	type details struct {
+		Model     string   `json:"model"`
+		Engine    string   `json:"engine"`
+		FilePaths []string `json:"file_paths"`
+	}
 	var doc struct {
-		Offers []set `json:"offers"`
+		Offers  []set     `json:"offers"`
+		Details []details `json:"details"`
 	}
 	for _, s := range setsNotOffered {
 		entry := set{Model: s.Name, Title: s.Name, Engine: "pytorch", Modalities: []string{s.Profile}, License: s.UsePolicy.License}
+		paths := details{Model: s.Name, Engine: "pytorch"}
 		for _, f := range s.Files {
 			entry.Files = append(entry.Files, file{Role: f.Role, Name: f.Name, Artifact: artifact{"sha256:" + f.SHA256, f.Size},
-				Sources: []source{{"https", setFileAddress(f)}}, Path: f.Locators[len(f.Locators)-1]})
+				Sources: []source{{"https", setFileAddress(f)}}})
+			paths.FilePaths = append(paths.FilePaths, f.Locators[len(f.Locators)-1])
 		}
 		doc.Offers = append(doc.Offers, entry)
+		doc.Details = append(doc.Details, paths)
 	}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	return append(out, '\n'), err
@@ -84,7 +93,7 @@ func TestModelSetsFileMatchesRunnableSets(t *testing.T) {
 	if _, err := registration.DecodeModelOffers(got); err != nil {
 		t.Fatalf("model_sets.json does not read as offers: %v", err)
 	}
-	doc, _ := registration.DecodeModelOffers(got)
+	doc, _ := modeloffers.Decode(got)
 	for i, s := range setsNotOffered {
 		for j, f := range s.Files {
 			declared := doc.Offers[i].Files[j]
@@ -93,7 +102,7 @@ func TestModelSetsFileMatchesRunnableSets(t *testing.T) {
 			}
 		}
 	}
-	offered, _ := registration.DecodeModelOffers(imageOffersJSON)
+	offered, _ := modeloffers.DecodeFiles(imageOffersJSON, imageOfferDetailsJSON)
 	for _, o := range offered.Offers {
 		for _, s := range setsNotOffered {
 			if o.Model == s.Name {

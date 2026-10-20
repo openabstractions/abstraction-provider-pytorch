@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelbytes"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
@@ -456,7 +457,7 @@ func TestTorchEngineReceivesOAFilledSections(t *testing.T) {
 		}
 		sizes = append(sizes, file.Size)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := testwait.Deadline(t)
 	for {
 		mu.Lock()
 		n, got := released, slices.Clone(held)

@@ -30,11 +30,12 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
+	"github.com/openabstractions/abstraction-identity/go/testwait"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	logging "github.com/openabstractions/abstraction-logging/go"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
-	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	storage "github.com/openabstractions/abstraction-storage/go"
 )
@@ -272,7 +273,7 @@ func newTorchFixture(t *testing.T, args ...string) *torchFixture {
 	return &torchFixture{dir: root, store: store, record: record, downloads: modelRoot, output: output, engine: TorchEngine{
 		Python: python, Source: source, Set: set, Places: TorchModelPlaces(state, set), ModelRecord: TorchModelRecord(state, set),
 		State: filepath.Join(state, "torch"), Files: programfiles.NewVerifier(programfiles.Options{ACL: openACL{}}),
-		Ready: time.Until(testWaitEnd(t)), Logger: slog.New(logging.NewHandler(output, &logging.Options{Program: "pytorchd"})), Sandbox: manifest,
+		Ready: testwait.Remaining(t), Logger: slog.New(logging.NewHandler(output, &logging.Options{Program: "pytorchd"})), Sandbox: manifest,
 		runtime: testTorchRuntime(t, python), script: fake,
 		gpuFamilies: func() ([]string, error) { return []string{"gfx-test"}, nil },
 		fixture:     append([]string{"--real=" + realScript, "--record=" + record}, args...),
@@ -576,7 +577,7 @@ func TestTorchVideoProgressPerStepAndDecode(t *testing.T) {
 	h := f.host(t, newFakeLeases(), nil)
 	op := startVideo(t, h, f.request(t, "job-1"))
 	seen := map[int64]bool{}
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := testwait.Deadline(t)
 	for {
 		o := h.VideoServer().Observe(context.Background(), testCaller, op)
 		if o.Status == wire.VideoStateGenerating && o.Step > 0 {
@@ -742,7 +743,7 @@ func TestTorchVideoFailureCarriesNoEngineText(t *testing.T) {
 	// The engine writes its traceback before it answers failed, but the
 	// provider copies its stderr into the log on its own goroutine, so the
 	// line may land just after the observation.
-	if !f.awaitLog("never leaves the engine", 10*time.Second) {
+	if !f.awaitLog("never leaves the engine", testwait.Remaining(t)) {
 		t.Fatalf("the engine's own text is not in its log: %s", f.log())
 	}
 	f.privateOnly(t, "never leaves the engine")
@@ -870,7 +871,7 @@ func TestTorchVideoUnloadReleasesTheLease(t *testing.T) {
 	h.Unload(torchTestModel, "test")
 	select {
 	case <-running.process.exited:
-	case <-time.After(30 * time.Second):
+	case <-testwait.After(t):
 		t.Fatal("the engine survived its unload")
 	}
 	if _, released, _ := leases.counts(); len(released) != 1 || h.Loaded(torchTestModel) {

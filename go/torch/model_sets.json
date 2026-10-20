@@ -21,8 +21,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/amd/HummingbirdXT"
             }
-          ],
-          "path": "hummingbird/HM_2.2_5B/transformer_20251218/diffusion_pytorch_model_i2v.safetensors"
+          ]
         },
         {
           "role": "turbovaed",
@@ -36,8 +35,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/amd/HummingbirdXT"
             }
-          ],
-          "path": "vae/wan22_v1_tiling_16_12/diffusion_pytorch_model.safetensors"
+          ]
         },
         {
           "role": "wan-vae",
@@ -51,8 +49,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers"
             }
-          ],
-          "path": "vae/diffusion_pytorch_model.safetensors"
+          ]
         },
         {
           "role": "umt5-1",
@@ -66,8 +63,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers"
             }
-          ],
-          "path": "text_encoder/model-00001-of-00003.safetensors"
+          ]
         },
         {
           "role": "umt5-2",
@@ -81,8 +77,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers"
             }
-          ],
-          "path": "text_encoder/model-00002-of-00003.safetensors"
+          ]
         },
         {
           "role": "umt5-3",
@@ -96,8 +91,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers"
             }
-          ],
-          "path": "text_encoder/model-00003-of-00003.safetensors"
+          ]
         },
         {
           "role": "tokenizer",
@@ -111,8 +105,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/amd/HummingbirdXT"
             }
-          ],
-          "path": "hm_2.2_5B/google/umt5-xxl/tokenizer.json"
+          ]
         },
         {
           "role": "tokenizer-config",
@@ -126,8 +119,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/amd/HummingbirdXT"
             }
-          ],
-          "path": "hm_2.2_5B/google/umt5-xxl/tokenizer_config.json"
+          ]
         },
         {
           "role": "tokenizer-special",
@@ -141,8 +133,7 @@
               "scheme": "https",
               "locator": "https://huggingface.co/amd/HummingbirdXT"
             }
-          ],
-          "path": "hm_2.2_5B/google/umt5-xxl/special_tokens_map.json"
+          ]
         },
         {
           "role": "tokenizer-spiece",
@@ -156,9 +147,26 @@
               "scheme": "https",
               "locator": "https://huggingface.co/amd/HummingbirdXT"
             }
-          ],
-          "path": "hm_2.2_5B/google/umt5-xxl/spiece.model"
+          ]
         }
+      ]
+    }
+  ],
+  "details": [
+    {
+      "model": "hummingbird-xt-i2v",
+      "engine": "pytorch",
+      "file_paths": [
+        "hummingbird/HM_2.2_5B/transformer_20251218/diffusion_pytorch_model_i2v.safetensors",
+        "vae/wan22_v1_tiling_16_12/diffusion_pytorch_model.safetensors",
+        "vae/diffusion_pytorch_model.safetensors",
+        "text_encoder/model-00001-of-00003.safetensors",
+        "text_encoder/model-00002-of-00003.safetensors",
+        "text_encoder/model-00003-of-00003.safetensors",
+        "hm_2.2_5B/google/umt5-xxl/tokenizer.json",
+        "hm_2.2_5B/google/umt5-xxl/tokenizer_config.json",
+        "hm_2.2_5B/google/umt5-xxl/special_tokens_map.json",
+        "hm_2.2_5B/google/umt5-xxl/spiece.model"
       ]
     }
   ]

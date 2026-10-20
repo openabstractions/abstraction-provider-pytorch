@@ -4,13 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstraction-provider-kit/go/modeloffers"
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 )
 
 func TestEmbeddedImageOffersMatchRunnableTorchSets(t *testing.T) {
-	doc, err := registration.DecodeModelOffers(imageOffersJSON)
+	doc, err := modeloffers.DecodeFiles(imageOffersJSON, imageOfferDetailsJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestEmbeddedImageOffersMatchRunnableTorchSets(t *testing.T) {
 			t.Fatalf("standalone offer does not match runnable image set %q", set.Name)
 		}
 		// A measured number is the offer's peak, the whole launch's need.
-		if r := offer.Resources; r != nil && (r.Peak == nil || *r.Peak != set.Lease) {
+		if r := doc.Of(offer).Resources; r != nil && (r.Peak == nil || *r.Peak != set.Lease) {
 			t.Fatalf("offer %q leases other than its set", set.Name)
 		}
 		t.Run(set.Name, func(t *testing.T) {

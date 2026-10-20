@@ -40,7 +40,7 @@ import (
 	resource "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
-	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 
 	"github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	storage "github.com/openabstractions/abstraction-storage/go"
@@ -453,7 +453,7 @@ func runServe(parent context.Context, args []string, stdout, stderr io.Writer, g
 	// names; without one, the installed runtime for this account is resolved
 	// before provider state is prepared.
 	leaseTransport, err := bootstrap.ServiceTransport(parent, *resourceEndpoint,
-		getenv(rightsclient.ServerProgramVariable), "resource-table-v1")
+		getenv(rightswire.ServerProgramVariable), "resource-table-v1")
 	if err != nil {
 		return fail(1, "resource endpoint: %v", err)
 	}

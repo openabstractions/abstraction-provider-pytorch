@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
@@ -212,7 +213,7 @@ func TestTorchImageMakesAPNGThroughTheEngine(t *testing.T) {
 		`"event": "text_encode", "id": "` + job["id"].(string) + `", "at": "start"`,
 		`"event": "text_encode", "id": "` + job["id"].(string) + `", "at": "end"`,
 		`"event": "load", "set": "` + torchImageModel + `"`} {
-		if !f.awaitLog(line, 10*time.Second) {
+		if !f.awaitLog(line, testwait.Remaining(t)) {
 			t.Fatalf("no %s in the engine log:\n%s", line, f.log())
 		}
 	}
@@ -341,7 +342,7 @@ func TestTorchVideoAndImageShareOneProcess(t *testing.T) {
 	h.Unload(torchTestModel, "test")
 	select {
 	case <-first.process.exited:
-	case <-time.After(30 * time.Second):
+	case <-testwait.After(t):
 		t.Fatal("the process survived its own set's unload")
 	}
 	waitUntil(t, func() bool { _, released, _ := leases.counts(); return len(released) == 3 })
@@ -584,7 +585,7 @@ func TestTorchUnloadAndJobKeepTheLockOrder(t *testing.T) {
 	<-h.torch.slot
 	select {
 	case <-unloaded:
-	case <-time.After(30 * time.Second):
+	case <-testwait.After(t):
 		t.Fatal("the unload never finished: a lock-order deadlock")
 	}
 	select {
@@ -592,7 +593,7 @@ func TestTorchUnloadAndJobKeepTheLockOrder(t *testing.T) {
 		if reply.outcome != wire.ReplyOutcomeCompleted {
 			t.Fatalf("image %+v", reply)
 		}
-	case <-time.After(30 * time.Second):
+	case <-testwait.After(t):
 		t.Fatal("the image job never finished: a lock-order deadlock")
 	}
 }
@@ -656,7 +657,7 @@ func TestTorchCancelledJoinUnloadsBeforeTheLeaseGoes(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for deadline := testwait.Deadline(t); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			h.torch.mu.Lock()
 			running := h.torch.last
 			h.torch.mu.Unlock()
@@ -722,7 +723,7 @@ func TestTorchBusyAnswersDuringAStart(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(30 * time.Second):
+	case <-testwait.After(t):
 		t.Fatal("the start never began")
 	}
 	answered := make(chan bool, 1)
@@ -732,7 +733,7 @@ func TestTorchBusyAnswersDuringAStart(t *testing.T) {
 		if !busy {
 			t.Fatal("the set reads idle while its load holds the process")
 		}
-	case <-time.After(2 * time.Second):
+	case <-testwait.After(t):
 		t.Fatal("busy blocked behind a start")
 	}
 	close(release)
@@ -781,7 +782,7 @@ func TestTorchImageCancelKeepsTheEngine(t *testing.T) {
 	h := f.imageHost(t, leases, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		for deadline := time.Now().Add(30 * time.Second); !h.Loaded(torchImageModel) && time.Now().Before(deadline); {
+		for deadline := testwait.Deadline(t); !h.Loaded(torchImageModel) && time.Now().Before(deadline); {
 			time.Sleep(20 * time.Millisecond)
 		}
 		time.Sleep(400 * time.Millisecond)

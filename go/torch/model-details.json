@@ -1,0 +1,56 @@
+{
+  "offers_sha256": "8e4c5a69e09caf0f55e992333d5b8d90a2bda566c8613f1d2e5878b43913357d",
+  "details": [
+    {
+      "model": "flux2-klein-4b-compact",
+      "engine": "pytorch",
+      "file_paths": [
+        "split_files/diffusion_models/flux-2-klein-4b-fp8.safetensors",
+        "split_files/vae/flux2-vae.safetensors",
+        "split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors",
+        "tokenizer/tokenizer.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/special_tokens_map.json",
+        "tokenizer/added_tokens.json",
+        "tokenizer/chat_template.jinja",
+        "tokenizer/vocab.json",
+        "tokenizer/merges.txt"
+      ]
+    },
+    {
+      "model": "flux2-klein-4b",
+      "engine": "pytorch",
+      "file_paths": [
+        "split_files/diffusion_models/flux-2-klein-4b.safetensors",
+        "split_files/vae/flux2-vae.safetensors",
+        "split_files/text_encoders/qwen_3_4b.safetensors",
+        "tokenizer/tokenizer.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/special_tokens_map.json",
+        "tokenizer/added_tokens.json",
+        "tokenizer/chat_template.jinja",
+        "tokenizer/vocab.json",
+        "tokenizer/merges.txt"
+      ]
+    },
+    {
+      "model": "z-image-turbo",
+      "engine": "pytorch",
+      "resources": {
+        "peak": 33285996544
+      },
+      "file_paths": [
+        "split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+        "split_files/vae/ae.safetensors",
+        "split_files/text_encoders/qwen_3_4b.safetensors",
+        "tokenizer/tokenizer.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/special_tokens_map.json",
+        "tokenizer/added_tokens.json",
+        "tokenizer/chat_template.jinja",
+        "tokenizer/vocab.json",
+        "tokenizer/merges.txt"
+      ]
+    }
+  ]
+}
