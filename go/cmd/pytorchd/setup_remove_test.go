@@ -9,6 +9,7 @@ import (
 )
 
 func TestSetupRemoveUnavailableKeepsComponentFiles(t *testing.T) {
+	skipElevatedInstall(t)
 	root := t.TempDir()
 	added := filepath.Join(root, "personal.txt")
 	if err := os.WriteFile(added, []byte("personal contents"), 0o600); err != nil {
