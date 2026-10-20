@@ -82,38 +82,10 @@ func (c Component) Python() string {
 // so an isolated install never shares or deletes the person's (KIT-S1).
 // An installed component must have a manifest naming this root's profile.
 func (c Component) Profile() (string, error) {
-	var expected string
-	// An existing root is keyed by the filesystem's own identity. Unicode
-	// case folding (and even PathNameKey in a case-sensitive directory) can
-	// join two distinct roots into one AppContainer profile.
-	key, err := identity.FileKey(c.Root)
-	if errors.Is(err, os.ErrNotExist) {
-		key = filepath.Clean(c.Root)
-	} else if err != nil {
+	def, _ := DefaultComponentRoot()
+	expected, err := sandbox.RootProfile("pytorch", "torch", c.Root, def)
+	if err != nil {
 		return "", err
-	}
-	if def, err := DefaultComponentRoot(); err == nil {
-		if filepath.Clean(c.Root) == filepath.Clean(def) {
-			expected, err = SandboxProfile("")
-			if err != nil {
-				return "", err
-			}
-		} else if same, err := identity.SameFile(c.Root, def); err == nil && same {
-			expected, err = SandboxProfile("")
-			if err != nil {
-				return "", err
-			}
-		}
-	}
-	if expected == "" {
-		sum := sha256.Sum256([]byte(key))
-		var err error
-		// The 40-hex label fills CreateAppContainerProfile's 64-character
-		// limit and leaves a 160-bit root-identity digest.
-		expected, err = SandboxProfile(hex.EncodeToString(sum[:])[:40])
-		if err != nil {
-			return "", err
-		}
 	}
 	m, err := sandbox.ReadManifest(c.Manifest())
 	if err == nil {

@@ -102,20 +102,24 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// basePython is a CPython 3.10 or later on this machine: the py launcher's
-// on Windows, python3 elsewhere.
+// basePython is the CPython the tests run: the reviewed CPython 3.12 layout
+// on Windows, whose venv launcher is Lib/venv/scripts/nt/python.exe, and a
+// CPython 3.10 or later through python3 elsewhere.
 func basePython() (string, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		if _, err := exec.LookPath("py"); err != nil {
 			return "", errors.New("no py launcher")
 		}
-		cmd = exec.Command("py", "-3", "-c", "import sys; assert sys.version_info >= (3, 10); print(sys.executable)")
+		cmd = exec.Command("py", "-3.12", "-c", "import sys; assert sys.version_info[:2] == (3, 12); print(sys.executable)")
 	} else {
 		cmd = exec.Command("python3", "-c", "import sys; assert sys.version_info >= (3, 10); print(sys.executable)")
 	}
 	out, err := cmd.Output()
 	if err != nil {
+		if runtime.GOOS == "windows" {
+			return "", errors.New("no CPython 3.12: " + err.Error())
+		}
 		return "", errors.New("no CPython 3.10 or later: " + err.Error())
 	}
 	return strings.TrimSpace(string(out)), nil

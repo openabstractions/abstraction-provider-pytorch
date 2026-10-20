@@ -116,3 +116,32 @@ func TestModelsRefuseAnEmptyJobStore(t *testing.T) {
 		t.Fatal("a refused command protected the folder")
 	}
 }
+
+// Setup runs models install for every set the store holds whole, recorded
+// or not. A second run over files already held records the same places and
+// leaves every file where it lay: nothing is copied or fetched.
+func TestModelsInstallIsIdempotentOverHeldFiles(t *testing.T) {
+	_, root, from, state, getenv, set := stageFromJobStore(t, false)
+	places := torch.TorchModelPlaces(state, set)
+	var first []byte
+	for run_ := 0; run_ < 2; run_++ {
+		var out, errs bytes.Buffer
+		status := run([]string{"models", "install", "--set", set.Name, "--from", from, "--models-root", root, "--state", state}, &out, &errs, getenv)
+		if status != 0 || !strings.Contains(out.String(), "nothing was copied") {
+			t.Fatalf("run %d: status %d, stdout %q, stderr %q", run_+1, status, out.String(), errs.String())
+		}
+		recorded, err := os.ReadFile(places)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run_ == 0 {
+			first = recorded
+		} else if !bytes.Equal(first, recorded) {
+			t.Fatalf("the second run recorded other places:\n%s\n%s", first, recorded)
+		}
+	}
+	entries, err := os.ReadDir(from)
+	if err != nil || len(entries) != len(set.Files) {
+		t.Fatalf("the held folder now has %d entries (%v); it had %d files", len(entries), err, len(set.Files))
+	}
+}

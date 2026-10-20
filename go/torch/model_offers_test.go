@@ -43,6 +43,9 @@ func TestEmbeddedImageOffersMatchRunnableTorchSets(t *testing.T) {
 			len(set.Files) != 10 || len(offer.Files) != len(set.Files) {
 			t.Fatalf("standalone offer does not match runnable image set %q", set.Name)
 		}
+		if r := offer.Resources; r != nil && (r.Base == nil || *r.Base != set.Lease) {
+			t.Fatalf("offer %q leases other than its set", set.Name)
+		}
 		t.Run(set.Name, func(t *testing.T) {
 			for i, file := range set.Files {
 				declared := offer.Files[i]

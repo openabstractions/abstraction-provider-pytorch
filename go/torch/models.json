@@ -21,7 +21,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/5f526678002e43af5551dadb73ce2e8c91b43afe/split_files/diffusion_models/flux-2-klein-4b.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/diffusion_models/flux-2-klein-4b.safetensors"
         },
         {
           "role": "flux-vae",
@@ -35,7 +36,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/5f526678002e43af5551dadb73ce2e8c91b43afe/split_files/vae/flux2-vae.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/vae/flux2-vae.safetensors"
         },
         {
           "role": "qwen3",
@@ -49,7 +51,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/5f526678002e43af5551dadb73ce2e8c91b43afe/split_files/text_encoders/qwen_3_4b.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/text_encoders/qwen_3_4b.safetensors"
         },
         {
           "role": "qwen3-tokenizer",
@@ -63,7 +66,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/tokenizer.json"
             }
-          ]
+          ],
+          "path": "tokenizer/tokenizer.json"
         },
         {
           "role": "qwen3-tokenizer-config",
@@ -77,7 +81,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/tokenizer_config.json"
             }
-          ]
+          ],
+          "path": "tokenizer/tokenizer_config.json"
         },
         {
           "role": "qwen3-tokenizer-special",
@@ -91,7 +96,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/special_tokens_map.json"
             }
-          ]
+          ],
+          "path": "tokenizer/special_tokens_map.json"
         },
         {
           "role": "qwen3-tokenizer-added",
@@ -105,7 +111,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/added_tokens.json"
             }
-          ]
+          ],
+          "path": "tokenizer/added_tokens.json"
         },
         {
           "role": "qwen3-chat-template",
@@ -119,7 +126,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/chat_template.jinja"
             }
-          ]
+          ],
+          "path": "tokenizer/chat_template.jinja"
         },
         {
           "role": "qwen3-vocab",
@@ -133,7 +141,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/vocab.json"
             }
-          ]
+          ],
+          "path": "tokenizer/vocab.json"
         },
         {
           "role": "qwen3-merges",
@@ -147,7 +156,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/merges.txt"
             }
-          ]
+          ],
+          "path": "tokenizer/merges.txt"
         }
       ]
     },
@@ -172,7 +182,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/diffusion_models/flux-2-klein-4b-fp8.safetensors"
         },
         {
           "role": "flux-vae",
@@ -186,7 +197,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/5f526678002e43af5551dadb73ce2e8c91b43afe/split_files/vae/flux2-vae.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/vae/flux2-vae.safetensors"
         },
         {
           "role": "qwen3",
@@ -200,7 +212,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/flux2-klein/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors"
         },
         {
           "role": "qwen3-tokenizer",
@@ -214,7 +227,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/tokenizer.json"
             }
-          ]
+          ],
+          "path": "tokenizer/tokenizer.json"
         },
         {
           "role": "qwen3-tokenizer-config",
@@ -228,7 +242,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/tokenizer_config.json"
             }
-          ]
+          ],
+          "path": "tokenizer/tokenizer_config.json"
         },
         {
           "role": "qwen3-tokenizer-special",
@@ -242,7 +257,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/special_tokens_map.json"
             }
-          ]
+          ],
+          "path": "tokenizer/special_tokens_map.json"
         },
         {
           "role": "qwen3-tokenizer-added",
@@ -256,7 +272,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/added_tokens.json"
             }
-          ]
+          ],
+          "path": "tokenizer/added_tokens.json"
         },
         {
           "role": "qwen3-chat-template",
@@ -270,7 +287,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/chat_template.jinja"
             }
-          ]
+          ],
+          "path": "tokenizer/chat_template.jinja"
         },
         {
           "role": "qwen3-vocab",
@@ -284,7 +302,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/vocab.json"
             }
-          ]
+          ],
+          "path": "tokenizer/vocab.json"
         },
         {
           "role": "qwen3-merges",
@@ -298,7 +317,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/merges.txt"
             }
-          ]
+          ],
+          "path": "tokenizer/merges.txt"
         }
       ]
     },
@@ -310,6 +330,9 @@
         "image"
       ],
       "license": "Apache-2.0",
+      "resources": {
+        "base": 33285996544
+      },
       "files": [
         {
           "role": "zimage-transformer",
@@ -323,7 +346,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/diffusion_models/z_image_turbo_bf16.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/diffusion_models/z_image_turbo_bf16.safetensors"
         },
         {
           "role": "zimage-vae",
@@ -337,7 +361,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/vae/ae.safetensors"
         },
         {
           "role": "qwen3",
@@ -351,7 +376,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/text_encoders/qwen_3_4b.safetensors"
             }
-          ]
+          ],
+          "path": "split_files/text_encoders/qwen_3_4b.safetensors"
         },
         {
           "role": "qwen3-tokenizer",
@@ -365,7 +391,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/tokenizer.json"
             }
-          ]
+          ],
+          "path": "tokenizer/tokenizer.json"
         },
         {
           "role": "qwen3-tokenizer-config",
@@ -379,7 +406,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/tokenizer_config.json"
             }
-          ]
+          ],
+          "path": "tokenizer/tokenizer_config.json"
         },
         {
           "role": "qwen3-tokenizer-special",
@@ -393,7 +421,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/special_tokens_map.json"
             }
-          ]
+          ],
+          "path": "tokenizer/special_tokens_map.json"
         },
         {
           "role": "qwen3-tokenizer-added",
@@ -407,7 +436,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/added_tokens.json"
             }
-          ]
+          ],
+          "path": "tokenizer/added_tokens.json"
         },
         {
           "role": "qwen3-chat-template",
@@ -421,7 +451,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/chat_template.jinja"
             }
-          ]
+          ],
+          "path": "tokenizer/chat_template.jinja"
         },
         {
           "role": "qwen3-vocab",
@@ -435,7 +466,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/vocab.json"
             }
-          ]
+          ],
+          "path": "tokenizer/vocab.json"
         },
         {
           "role": "qwen3-merges",
@@ -449,7 +481,8 @@
               "scheme": "https",
               "locator": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/tokenizer/merges.txt"
             }
-          ]
+          ],
+          "path": "tokenizer/merges.txt"
         }
       ]
     }

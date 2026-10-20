@@ -355,6 +355,9 @@ func imageOfferFile(model, license string, f registration.OfferFile) (VideoModel
 	if len(locators) == 0 {
 		return VideoModelFile{}, fmt.Errorf("unknown role %q for file %q", f.Role, f.Name)
 	}
+	if f.Path != locators[len(locators)-1] {
+		return VideoModelFile{}, fmt.Errorf("file %q has path %q; the engine reads it at %q", f.Name, f.Path, locators[len(locators)-1])
+	}
 	if filePath == locators[len(locators)-1] {
 		filePath = ""
 	}
