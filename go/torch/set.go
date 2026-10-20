@@ -1,6 +1,7 @@
 package torch
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"path"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
 )
 
@@ -88,9 +90,11 @@ type TorchModelSet struct {
 	Review string
 	// Profile is the inference profile the set serves: video or image.
 	Profile string
-	Files   []VideoModelFile
-	Source  []TorchSourceFile
-	Preset  TorchPreset
+	// Files are the set's model files; the first is its main weights,
+	// whose source repository names the set.
+	Files  []VideoModelFile
+	Source []TorchSourceFile
+	Preset TorchPreset
 	// Sizes, MaxFrames and MaxFPS bound a caller's request.
 	Sizes     [][2]int
 	MaxFrames int
@@ -113,6 +117,17 @@ type TorchModelSet struct {
 	// Beside are the measured figures of this set and another resident in
 	// the same engine process.
 	Beside []TorchBeside
+	// Timings are measured runs of the set's preset, each with the graphics
+	// family of the computer that measured it.
+	Timings []TorchTiming
+}
+
+// TorchTiming is one measured run: the image size, the seconds it took,
+// load included, and the graphics family (gpufamily) it ran on.
+type TorchTiming struct {
+	Width, Height int
+	Seconds       int64
+	Family        string
 }
 
 // amdUsePolicy is AMD's Responsible AI Use Policy, which travels with the
@@ -217,7 +232,7 @@ var HummingbirdXTI2VTorch = TorchModelSet{
 	},
 	// AMD-AGI/HummingbirdXT at 929e90a26c2d023c89f4428aa43869c88817a55e,
 	// infer/, fetched as GitHub's tarball of that commit with every file's Git
-	// blob checked (tools/fetch_source.py; the stack review's artifact table).
+	// blob checked (the review's fetch_source.py; the stack review's artifact table).
 	Source: []TorchSourceFile{
 		{Module: "videox_fun.models.attention", Path: "videox_fun/models/attention.py", Size: 5434,
 			SHA256: "ae19397021c50cd41be562cf328afeb832e5e8c28decbf2645b34cd631a43e44"},
@@ -246,21 +261,134 @@ const (
 	torchRoleQwen3           = "qwen3"
 )
 
-// fluxKlein names the files of black-forest-labs/FLUX.2-klein-4B at the
-// revision research/live-runs/2026-10-01-rocm.md fetched its tokenizer from.
 const (
-	fluxKleinSource             = "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B"
-	fluxKleinRevision           = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
-	fluxKleinSingleFileSource   = "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b"
-	fluxKleinSingleFileRevision = "5f526678002e43af5551dadb73ce2e8c91b43afe"
+	fluxKleinModel        = "flux2-klein-4b"
+	fluxKleinCompactModel = "flux2-klein-4b-compact"
+	zImageModel           = "z-image-turbo"
 )
 
-// fluxTokenizerFile is one file of FLUX.2 [klein]'s Qwen3 tokenizer folder,
-// pinned by size, SHA-256 and the Git blob SHA-1 it was fetched against.
-func fluxTokenizerFile(name, role string, size int64, sha256, blob string) VideoModelFile {
-	return VideoModelFile{Name: name, Role: role, Size: size, SHA256: sha256, GitBlobSHA1: blob,
-		Source: fluxKleinSource, Revision: fluxKleinRevision, License: "Apache-2.0",
-		Locators: []string{"flux2-klein-4b/tokenizer/" + name, "tokenizer/" + name}}
+//go:embed models.json
+var imageOffersJSON []byte
+
+// These Git blob IDs are the additional publisher checks for tokenizer files
+// whose SHA-256 was recorded after the Git blob matched.
+var imageTokenizerGitBlobs = map[string]string{
+	"qwen3-tokenizer":         "",
+	"qwen3-tokenizer-config":  "ddaf69808214a44fdd26d3785b66c1367c78277a",
+	"qwen3-tokenizer-special": "ac23c0aaa2434523c494330aeb79c58395378103",
+	"qwen3-tokenizer-added":   "b54f9135e44c1e81047e8d05cb027af8bc039eed",
+	"qwen3-chat-template":     "01be9b307daa2d425f7c168c9fb145a286e0afb4",
+	"qwen3-vocab":             "4783fe10ac3adce15ac8f358ef5462739852c569",
+	"qwen3-merges":            "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7",
+}
+
+var imageOfferFiles = decodeImageOfferFiles()
+
+func decodeImageOfferFiles() map[string][]VideoModelFile {
+	doc, err := registration.DecodeModelOffers(imageOffersJSON)
+	if err != nil {
+		panic(fmt.Errorf("decode embedded PyTorch model offers: %w", err))
+	}
+	filesByModel := make(map[string][]VideoModelFile, len(doc.Offers))
+	for _, offer := range doc.Offers {
+		switch offer.Model {
+		case fluxKleinModel, fluxKleinCompactModel, zImageModel:
+		default:
+			panic(fmt.Errorf("unexpected embedded PyTorch model offer %q", offer.Model))
+		}
+		if _, exists := filesByModel[offer.Model]; exists {
+			panic(fmt.Errorf("repeated embedded PyTorch model offer %q", offer.Model))
+		}
+		if offer.Engine != "pytorch" || len(offer.Modalities) != 1 || offer.Modalities[0] != torchProfileImage ||
+			offer.License == "" || offer.Terms != "" {
+			panic(fmt.Errorf("invalid engine, modality or license for PyTorch model offer %q", offer.Model))
+		}
+		files := make([]VideoModelFile, 0, len(offer.Files))
+		for _, f := range offer.Files {
+			file, err := imageOfferFile(offer.Model, offer.License, f)
+			if err != nil {
+				panic(fmt.Errorf("PyTorch model offer %q: %w", offer.Model, err))
+			}
+			files = append(files, file)
+		}
+		if err := validFiles(offer.Model, files); err != nil {
+			panic(err)
+		}
+		filesByModel[offer.Model] = files
+	}
+	return filesByModel
+}
+
+func torchImageFiles(model string) []VideoModelFile {
+	files := imageOfferFiles[model]
+	if len(files) == 0 {
+		panic(fmt.Errorf("missing files for embedded PyTorch model offer %q", model))
+	}
+	return files
+}
+
+func imageOfferFile(model, license string, f registration.OfferFile) (VideoModelFile, error) {
+	if len(f.Sources) != 1 || f.Sources[0].Scheme != "https" || f.Sources[0].Credential != "" {
+		return VideoModelFile{}, fmt.Errorf("file %q requires one HTTPS source without credentials", f.Name)
+	}
+	digest, ok := strings.CutPrefix(f.Artifact.Digest, "sha256:")
+	if !ok {
+		return VideoModelFile{}, fmt.Errorf("file %q requires a SHA-256 digest", f.Name)
+	}
+
+	// Setup still accepts a Hugging Face repository, revision and relative
+	// path. Keep that split and leave the override empty when the local
+	// preferred locator already matches the published path.
+	const host = "https://huggingface.co/"
+	locator := f.Sources[0].Locator
+	repo, published, ok := strings.Cut(locator, "/resolve/")
+	repoPath := strings.TrimPrefix(repo, host)
+	revision, filePath, pinned := strings.Cut(published, "/")
+	if !ok || repo == repoPath || strings.Count(repoPath, "/") != 1 ||
+		strings.HasPrefix(repoPath, "/") || strings.HasSuffix(repoPath, "/") || path.Clean(repoPath) != repoPath ||
+		!pinned || !lowerHex(revision, 40) || filePath == "" ||
+		path.IsAbs(filePath) || path.Clean(filePath) != filePath || strings.HasPrefix(filePath, "../") || path.Base(filePath) != f.Name ||
+		strings.ContainsAny(repoPath+filePath, "\\%?#:@\r\n\t ") {
+		return VideoModelFile{}, fmt.Errorf("file %q requires a revision-pinned Hugging Face source", f.Name)
+	}
+	locators, blob := imageOfferLocators(model, f.Role, f.Name)
+	if len(locators) == 0 {
+		return VideoModelFile{}, fmt.Errorf("unknown role %q for file %q", f.Role, f.Name)
+	}
+	if filePath == locators[len(locators)-1] {
+		filePath = ""
+	}
+	return VideoModelFile{
+		Role: f.Role, Name: f.Name, Size: f.Artifact.Size, SHA256: digest, GitBlobSHA1: blob,
+		Source: repo, Revision: revision, SourcePath: filePath, License: license, Locators: locators,
+	}, nil
+}
+
+func imageOfferLocators(model, role, name string) ([]string, string) {
+	if blob, ok := imageTokenizerGitBlobs[role]; ok {
+		return []string{"flux2-klein-4b/tokenizer/" + name, "tokenizer/" + name}, blob
+	}
+
+	folder := "zimage"
+	var category string
+	switch role {
+	case torchRoleFluxTransformer:
+		folder, category = "flux2-klein", "diffusion_models"
+	case torchRoleFluxVAE:
+		folder, category = "flux2-klein", "vae"
+	case torchRoleZImageTransformer:
+		category = "diffusion_models"
+	case torchRoleZImageVAE:
+		category = "vae"
+	case torchRoleQwen3:
+		if model == fluxKleinCompactModel {
+			folder = "flux2-klein"
+		}
+		category = "text_encoders"
+	default:
+		return nil, ""
+	}
+	return []string{folder + "/" + name, category + "/" + name, "split_files/" + category + "/" + name}, ""
 }
 
 // Flux2Klein4BTorch is Black Forest Labs' FLUX.2 [klein] 4B text to image on
@@ -276,7 +404,7 @@ func fluxTokenizerFile(name, role string, size int64, sha256, blob string) Video
 // to BF16, and the text encoder by name except the MLP of its last layer,
 // which the pipeline never reads (it takes layers 9, 18 and 27).
 var Flux2Klein4BTorch = TorchModelSet{
-	Name:    "flux2-klein-4b",
+	Name:    fluxKleinModel,
 	Review:  torchReview,
 	Profile: torchProfileImage,
 	// Diffusers' Flux2KleinPipeline as the live run called it.
@@ -299,47 +427,8 @@ var Flux2Klein4BTorch = TorchModelSet{
 	// committed 42.6 and 48.3 GB at those peaks.
 	Beside: []TorchBeside{{Set: "hummingbird-xt-i2v", Option: "decode-dtype",
 		Lease: map[string]int64{"bf16": gibTenths(409), "f32": gibTenths(444)}, Commit: 55 << 30}},
-	Files: []VideoModelFile{
-		{Name: "flux-2-klein-4b.safetensors", Role: torchRoleFluxTransformer, Size: 7751105712,
-			SHA256: "ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343",
-			Source: fluxKleinSingleFileSource, Revision: fluxKleinSingleFileRevision, License: "Apache-2.0",
-			Locators: []string{"flux2-klein/flux-2-klein-4b.safetensors", "diffusion_models/flux-2-klein-4b.safetensors",
-				"split_files/diffusion_models/flux-2-klein-4b.safetensors"}},
-		{Name: "flux2-vae.safetensors", Role: torchRoleFluxVAE, Size: 336211292,
-			SHA256: "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
-			Source: fluxKleinSingleFileSource, Revision: fluxKleinSingleFileRevision, License: "Apache-2.0",
-			Locators: []string{"flux2-klein/flux2-vae.safetensors", "vae/flux2-vae.safetensors", "split_files/vae/flux2-vae.safetensors"}},
-		{Name: "qwen_3_4b.safetensors", Role: torchRoleQwen3, Size: 8044982048,
-			SHA256: "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a",
-			Source: fluxKleinSingleFileSource, Revision: fluxKleinSingleFileRevision, License: "Apache-2.0",
-			Locators: []string{"zimage/qwen_3_4b.safetensors", "text_encoders/qwen_3_4b.safetensors",
-				"split_files/text_encoders/qwen_3_4b.safetensors"}},
-		// BFL's Qwen3 tokenizer folder; the seven files lie in one folder.
-		fluxTokenizerFile("tokenizer.json", "qwen3-tokenizer", 11422654,
-			"aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4", ""),
-		fluxTokenizerFile("tokenizer_config.json", "qwen3-tokenizer-config", 5404,
-			"443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0", "ddaf69808214a44fdd26d3785b66c1367c78277a"),
-		fluxTokenizerFile("special_tokens_map.json", "qwen3-tokenizer-special", 613,
-			"76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd", "ac23c0aaa2434523c494330aeb79c58395378103"),
-		fluxTokenizerFile("added_tokens.json", "qwen3-tokenizer-added", 707,
-			"c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680", "b54f9135e44c1e81047e8d05cb027af8bc039eed"),
-		fluxTokenizerFile("chat_template.jinja", "qwen3-chat-template", 4168,
-			"a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8", "01be9b307daa2d425f7c168c9fb145a286e0afb4"),
-		fluxTokenizerFile("vocab.json", "qwen3-vocab", 2776833,
-			"ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", "4783fe10ac3adce15ac8f358ef5462739852c569"),
-		fluxTokenizerFile("merges.txt", "qwen3-merges", 1671853,
-			"8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5", "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"),
-	},
+	Files: torchImageFiles(fluxKleinModel),
 }
-
-// The compact FLUX.2 [klein] files: Black Forest Labs' own FP8 transformer
-// and Comfy-Org's mixed FP8/NVFP4 Qwen3 4B encoder published for FLUX.2.
-const (
-	fluxKleinFP8Source       = "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8"
-	fluxKleinFP8Revision     = "5b4408e59397a4a37ccb46afe426d8ed86379441"
-	fluxKleinCompactSource   = "https://huggingface.co/Comfy-Org/flux2-klein"
-	fluxKleinCompactRevision = "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
-)
 
 // Flux2Klein4BCompactTorch is FLUX.2 [klein] 4B from its compact files,
 // 8.26 GB against the BF16 set's 16.13 GB: the FP8 transformer and the
@@ -349,22 +438,9 @@ const (
 // run measures its own (the weights it holds are the same BF16 shapes).
 var Flux2Klein4BCompactTorch = func() TorchModelSet {
 	s := Flux2Klein4BTorch
-	s.Name = "flux2-klein-4b-compact"
+	s.Name = fluxKleinCompactModel
 	s.Beside = slices.Clone(Flux2Klein4BTorch.Beside)
-	s.Files = []VideoModelFile{
-		{Name: "flux-2-klein-4b-fp8.safetensors", Role: torchRoleFluxTransformer, Size: 4070624520,
-			SHA256: "97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6",
-			Source: fluxKleinFP8Source, Revision: fluxKleinFP8Revision, License: "Apache-2.0",
-			Locators: []string{"flux2-klein/flux-2-klein-4b-fp8.safetensors", "diffusion_models/flux-2-klein-4b-fp8.safetensors",
-				"split_files/diffusion_models/flux-2-klein-4b-fp8.safetensors"}},
-		Flux2Klein4BTorch.Files[1],
-		{Name: "qwen_3_4b_fp4_flux2.safetensors", Role: torchRoleQwen3, Size: 3848213998,
-			SHA256: "3eab03a77adb0ee5304a4e677d5c10ac22f9049c1d7c894adca4f8bb39206ca8",
-			Source: fluxKleinCompactSource, Revision: fluxKleinCompactRevision, License: "Apache-2.0",
-			Locators: []string{"flux2-klein/qwen_3_4b_fp4_flux2.safetensors", "text_encoders/qwen_3_4b_fp4_flux2.safetensors",
-				"split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors"}},
-	}
-	s.Files = append(s.Files, Flux2Klein4BTorch.Files[3:]...)
+	s.Files = torchImageFiles(s.Name)
 	return s
 }()
 
@@ -376,13 +452,6 @@ const (
 	torchRoleZImageVAE         = "zimage-vae"
 )
 
-// zImageSource is Comfy-Org's repackaging of Tongyi-MAI's Z-Image-Turbo,
-// the files Setup's Z-Image-Turbo choice stages.
-const (
-	zImageSource   = "https://huggingface.co/Comfy-Org/z_image_turbo"
-	zImageRevision = "6fc90a3b1b653e935a0d175e260736de25b84df5"
-)
-
 // ZImageTurboTorch is Tongyi-MAI's Z-Image-Turbo text to image on PyTorch
 // for ROCm, through Diffusers' ZImagePipeline: Comfy-Org's single files,
 // the transformer through Diffusers' own Z-Image key conversion, the FLUX.1
@@ -390,7 +459,7 @@ const (
 // tokenizer FLUX.2 [klein] reads, byte for byte the same files. The turbo
 // model is distilled to nine steps without guidance (its model card).
 var ZImageTurboTorch = TorchModelSet{
-	Name:       "z-image-turbo",
+	Name:       zImageModel,
 	Review:     torchReview,
 	Profile:    torchProfileImage,
 	Preset:     TorchPreset{Steps: 9, Guidance: 0, Width: 1024, Height: 1024},
@@ -403,28 +472,14 @@ var ZImageTurboTorch = TorchModelSet{
 	Lease:     gibTenths(310),
 	Commit:    40 << 30,
 	StepShare: map[string]int{"": 85},
+	Timings:   []TorchTiming{{Width: 1024, Height: 1024, Seconds: 131, Family: TargetFamily()}},
 	// Beside either FLUX.2 [klein] in one process: both sets' own figures
 	// together, until a run measures them side by side.
 	Beside: []TorchBeside{
 		{Set: "flux2-klein-4b", Lease: map[string]int64{"": gibTenths(310 + 185)}, Commit: (40 + 25) << 30},
 		{Set: "flux2-klein-4b-compact", Lease: map[string]int64{"": gibTenths(310 + 185)}, Commit: (40 + 25) << 30},
 	},
-	Files: append([]VideoModelFile{
-		{Name: "z_image_turbo_bf16.safetensors", Role: torchRoleZImageTransformer, Size: 12309866400,
-			SHA256: "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6",
-			Source: zImageSource, Revision: zImageRevision, License: "Apache-2.0",
-			Locators: []string{"zimage/z_image_turbo_bf16.safetensors", "diffusion_models/z_image_turbo_bf16.safetensors",
-				"split_files/diffusion_models/z_image_turbo_bf16.safetensors"}},
-		{Name: "ae.safetensors", Role: torchRoleZImageVAE, Size: 335304388,
-			SHA256: "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
-			Source: zImageSource, Revision: zImageRevision, License: "Apache-2.0",
-			Locators: []string{"zimage/ae.safetensors", "vae/ae.safetensors", "split_files/vae/ae.safetensors"}},
-		{Name: "qwen_3_4b.safetensors", Role: torchRoleQwen3, Size: 8044982048,
-			SHA256: "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a",
-			Source: zImageSource, Revision: zImageRevision, License: "Apache-2.0",
-			Locators: []string{"zimage/qwen_3_4b.safetensors", "text_encoders/qwen_3_4b.safetensors",
-				"split_files/text_encoders/qwen_3_4b.safetensors"}},
-	}, Flux2Klein4BTorch.Files[3:]...),
+	Files: torchImageFiles(zImageModel),
 }
 
 // beside is the measured lease and commit of s and other resident in one

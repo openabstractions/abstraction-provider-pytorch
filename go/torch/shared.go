@@ -145,10 +145,10 @@ func (s *torchShared) ensure(ctx context.Context, name string) (*torchProcess, e
 			s.mu.Unlock()
 			if running == nil || running.exited() || base == name {
 				amount = sp.Set.Lease
-				return holder.Component{Amount: amount, Start: func() (holder.Owned, error) { return s.startWith(sp) }}, nil
+				return holder.Component{Amount: amount, Start: func(ctx context.Context) (holder.Owned, error) { return s.startWith(ctx, sp) }}, nil
 			}
 			amount = s.leaseFor(sp, base)
-			return holder.Component{Amount: amount, Start: func() (holder.Owned, error) { return s.join(running, sp) }}, nil
+			return holder.Component{Amount: amount, Start: func(ctx context.Context) (holder.Owned, error) { return s.join(ctx, running, sp) }}, nil
 		})
 		if errors.Is(err, errTorchEngineChanged) && attempt < 2 {
 			continue
@@ -173,7 +173,7 @@ func (s *torchShared) ensure(ctx context.Context, name string) (*torchProcess, e
 // of this engine that still runs is stopped first: its own set's component
 // is no longer resident, so nothing holds a lease for it. The start is a
 // load: it holds the operation slot until the component's readiness ends.
-func (s *torchShared) startWith(sp TorchSetPlace) (holder.Owned, error) {
+func (s *torchShared) startWith(ctx context.Context, sp TorchSetPlace) (holder.Owned, error) {
 	s.starting.Lock()
 	defer s.starting.Unlock()
 	if s.beforeStart != nil {
@@ -195,7 +195,7 @@ func (s *torchShared) startWith(sp TorchSetPlace) (holder.Owned, error) {
 			return nil, errors.New("the PyTorch engine's earlier process did not stop")
 		}
 	}
-	running, err := s.engine.start(sp)
+	running, err := s.engine.start(ctx, sp)
 	if err != nil {
 		release()
 		return nil, err
@@ -222,7 +222,7 @@ func (s *torchShared) startWith(sp TorchSetPlace) (holder.Owned, error) {
 // join asks running to load sp beside the set it holds. The join is a load:
 // it holds the operation slot until the set is ready, or, when its
 // readiness fails, until its Stop has unloaded it.
-func (s *torchShared) join(running *torchProcess, sp TorchSetPlace) (holder.Owned, error) {
+func (s *torchShared) join(ctx context.Context, running *torchProcess, sp TorchSetPlace) (holder.Owned, error) {
 	release := s.take()
 	s.mu.Lock()
 	current := s.running
@@ -231,7 +231,7 @@ func (s *torchShared) join(running *torchProcess, sp TorchSetPlace) (holder.Owne
 		release()
 		return nil, errTorchEngineChanged
 	}
-	state, err := running.add(sp)
+	state, err := running.add(ctx, sp)
 	if err != nil {
 		release()
 		return nil, err
@@ -482,10 +482,10 @@ func (l torchLoser) LoseAll(why string) []holder.Lost {
 
 // reportLoad names, through the provider's error channel, the code the
 // engine last refused name's load with, the stage it reached, the model
-// file and check the refusal named, and the engine log's path; the
-// engine's own text stays in its log. A refusal that named one of the
-// set's model files is the caller's refusal too, engine:files:<role>:<check>,
-// and reportLoad returns it; otherwise nil.
+// file and check the refusal named, and where the engine's reason is; the
+// engine's own text stays in the provider's records (KIT-P2). A refusal
+// that named one of the set's model files is the caller's refusal too,
+// engine:files:<role>:<check>, and reportLoad returns it; otherwise nil.
 func (s *torchShared) reportLoad(name string) *Refusal {
 	s.mu.Lock()
 	running := s.last
@@ -513,20 +513,18 @@ func (s *torchShared) reportLoad(name string) *Refusal {
 			}
 		}
 	}
-	engineLog := s.engine.Log
-	if engineLog == "" {
-		engineLog = "the engine's stderr"
-	}
+	// The engine's output is this provider's records (KIT-P2).
+	const engineLog = "in pytorchd's log as engine output"
 	var detail string
 	switch {
 	case check != "" && role != "":
-		detail = fmt.Sprintf("the PyTorch engine refused to load %s with code %s at stage %q: model file %s (%s) failed its %s check; the engine log is %s",
+		detail = fmt.Sprintf("the PyTorch engine refused to load %s with code %s at stage %q: model file %s (%s) failed its %s check; the engine's reason is %s",
 			name, code, stage, file, role, check, engineLog)
 	case check != "":
-		detail = fmt.Sprintf("the PyTorch engine refused to load %s with code %s at stage %q: a model file failed its %s check; the engine log is %s",
+		detail = fmt.Sprintf("the PyTorch engine refused to load %s with code %s at stage %q: a model file failed its %s check; the engine's reason is %s",
 			name, code, stage, check, engineLog)
 	default:
-		detail = fmt.Sprintf("the PyTorch engine refused to load %s with code %s at stage %q; the engine log %s has the reason",
+		detail = fmt.Sprintf("the PyTorch engine refused to load %s with code %s at stage %q; the engine's reason is %s",
 			name, code, stage, engineLog)
 	}
 	if report := s.host.options.OnError; report != nil {

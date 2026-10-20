@@ -12,12 +12,183 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	resource "github.com/openabstractions/abstraction-resource/go/client"
+	"github.com/openabstractions/abstraction-resource/go/holder"
 )
 
 func noEnv(string) string { return "" }
+
+func TestServeRequiresResourceEndpointBeforeProviderState(t *testing.T) {
+	t.Setenv("OA_TEST_ALLOW_INSTALLED_RUNTIME", "")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	base := []string{"serve", "--endpoint", filepath.Join(dir, "torch.sock"),
+		"--image-model", "flux2-klein-4b-compact", "--runtime-program", self}
+	for _, kind := range []string{"missing", "flag", "environment"} {
+		t.Run(kind, func(t *testing.T) {
+			args := append(slices.Clone(base), "--state", state)
+			wantStatus, wantText := 1, "resource endpoint: "+bootstrap.ErrNoTrustedInstallation.Error()
+			if kind != "missing" {
+				args[len(args)-1] = "relative"
+				wantStatus, wantText = 2, "--state relative is not an absolute path"
+			}
+			if kind == "flag" {
+				args = append(args, "--resource-endpoint", "fixture-resource")
+			}
+			var out, diagnostics bytes.Buffer
+			status := run(args, &out, &diagnostics, func(key string) string {
+				if kind == "environment" && key == "ABSTRACTION_RESOURCE_ENDPOINT" {
+					return "fixture-resource"
+				}
+				return ""
+			})
+			if status != wantStatus || out.Len() != 0 || !strings.Contains(diagnostics.String(), wantText) {
+				t.Fatalf("status %d, stdout %q, stderr %q; want %d and %q", status, out.String(), diagnostics.String(), wantStatus, wantText)
+			}
+			if _, err := os.Lstat(state); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("provider state path changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestServeHostShutdownReportsConfirmation(t *testing.T) {
+	t.Run("joined", func(t *testing.T) {
+		runDone := make(chan struct{})
+		stopped := false
+		err := joinServeHost(t.Context(), func() { stopped = true }, runDone, func() error {
+			close(runDone)
+			return nil
+		})
+		if !stopped || err != nil {
+			t.Fatalf("confirmed shutdown not joined: stopped=%t, err=%v", stopped, err)
+		}
+	})
+	t.Run("retained", func(t *testing.T) {
+		runDone := make(chan struct{})
+		close(runDone)
+		held := errors.New("lease remains held")
+		err := joinServeHost(t.Context(), func() {}, runDone, func() error { return held })
+		if !errors.Is(err, held) {
+			t.Fatalf("retained lease diagnostic lost: %v", err)
+		}
+	})
+	t.Run("run unconfirmed", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		runDone := make(chan struct{})
+		closed := make(chan struct{})
+		err := joinServeHost(ctx, func() {}, runDone, func() error {
+			close(closed)
+			cancel()
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "host shutdown unconfirmed") {
+			t.Fatalf("unconfirmed shutdown reported incorrectly: %v", err)
+		}
+		select {
+		case <-closed:
+		default:
+			t.Fatal("host cleanup was deferred while Run was still held")
+		}
+		close(runDone)
+	})
+	t.Run("close unconfirmed", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		runDone, release, joined := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		close(runDone)
+		err := joinServeHost(ctx, func() {}, runDone, func() error {
+			cancel()
+			<-release
+			close(joined)
+			return nil
+		})
+		close(release)
+		<-joined
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "host shutdown unconfirmed") {
+			t.Fatalf("unfinished cleanup reported as joined: %v", err)
+		}
+	})
+}
+
+type unusedServeGrant struct {
+	serveLeaseService
+	releaseErr error
+	applied    bool
+	releases   int
+}
+
+func (*unusedServeGrant) Acquire(string, int64, time.Duration) (resource.AcquireResult, error) {
+	return resource.AcquireResult{Outcome: resource.AcquireOutcomeAcquired, Lease: &resource.Lease{ID: "fixture-grant"}}, nil
+}
+
+func (s *unusedServeGrant) Release(id string) (resource.LeaseChange, error) {
+	if id != "fixture-grant" {
+		return resource.LeaseChange{}, fmt.Errorf("unexpected grant %q", id)
+	}
+	s.releases++
+	if s.releaseErr == nil && s.applied {
+		return resource.LeaseChange{Applied: true, Lease: &resource.Lease{ID: id}}, nil
+	}
+	return resource.LeaseChange{}, s.releaseErr
+}
+
+func TestServeHostShutdownTracksAnUnusedGrant(t *testing.T) {
+	ctx := t.Context()
+	releaseErr := errors.New("fixture release unavailable")
+	service := &unusedServeGrant{releaseErr: releaseErr}
+	leases := &serveLeases{serveLeaseService: service}
+	h, err := holder.New(holder.Options{Leases: leases, Resource: "memory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startErr := errors.New("fixture start refused before spawning")
+	if err := h.Ensure(ctx, "fixture", func() (holder.Component, error) {
+		return holder.Component{Amount: 1, Start: func(context.Context) (holder.Owned, error) { return nil, startErr }}, nil
+	}); !errors.Is(err, startErr) {
+		t.Fatalf("the acquired grant did not reach the unused path: %v", err)
+	}
+	if lease, _ := h.Snapshot("fixture"); lease != "" || service.releases != 1 {
+		t.Fatalf("the fixture must leave no resident and one failed release: lease=%q releases=%d", lease, service.releases)
+	}
+	runDone := make(chan struct{})
+	close(runDone)
+	shutdown := func() error {
+		err := joinServeHost(ctx, func() {}, runDone, func() error {
+			h.Close()
+			return nil
+		})
+		return errors.Join(err, leases.unsettledReleases())
+	}
+	if err := shutdown(); !errors.Is(err, releaseErr) || service.releases != 2 {
+		t.Fatalf("unused grant release was unconfirmed: err=%v releases=%d", err, service.releases)
+	}
+	service.releaseErr = nil
+	if err := shutdown(); !errors.Is(err, errServeReleaseUnconfirmed) || service.releases != 3 {
+		t.Fatalf("non-applied retry did not retain the pending release: err=%v releases=%d", err, service.releases)
+	}
+	if err := shutdown(); !errors.Is(err, errServeReleaseUnconfirmed) || service.releases != 3 {
+		t.Fatalf("the holder's native non-applied result changed: err=%v releases=%d", err, service.releases)
+	}
+	service.applied = true
+	change, err := leases.Release("fixture-grant")
+	if err != nil || !change.Applied {
+		t.Fatalf("the caller did not receive the applied reply: %+v, %v", change, err)
+	}
+	if err := shutdown(); err != nil || service.releases != 4 {
+		t.Fatalf("confirmed retry did not settle the earlier failure: err=%v releases=%d", err, service.releases)
+	}
+}
 
 // PYTORCH-T2, T9, T11: models install refuses found files that are not the
 // pinned set and records nothing; serve, engine check and models refuse a

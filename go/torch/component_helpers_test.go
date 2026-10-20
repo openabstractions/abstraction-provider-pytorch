@@ -89,15 +89,17 @@ const plantedRan = "planted-ran"
 // python.exe, as a wheel that replaced the venv's launcher would run it
 // (TestWheelCannotReplaceTheVenvInterpreter); it then records that it ran,
 // beside itself, since the run passes it no variable.
-func plantedInterpreter() bool {
+func plantedInterpreter() (int, bool) {
 	if !strings.EqualFold(filepath.Base(os.Args[0]), "python.exe") {
-		return false
+		return 0, false
 	}
-	if exe, err := os.Executable(); err == nil {
-		//unchecked: a missing record fails the test that looks for it
-		os.WriteFile(filepath.Join(filepath.Dir(exe), plantedRan), nil, 0o600)
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, true
 	}
-	return true
+	//unchecked: a missing record fails the test that looks for it
+	os.WriteFile(filepath.Join(filepath.Dir(exe), plantedRan), nil, 0o600)
+	return 0, true
 }
 
 // lockFor is a lock naming each wheel by its SHA-256.
@@ -240,7 +242,7 @@ func removeTestComponent() error {
 	if err != nil {
 		return err
 	}
-	removal, err := RemoveComponent(c.Component, nil)
+	removal, err := removeComponent(c.Component, nil, sandbox.Remove, sandbox.Profiles, removeTree)
 	if err != nil {
 		return err
 	}

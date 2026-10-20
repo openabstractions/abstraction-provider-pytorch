@@ -58,11 +58,11 @@ func ProviderConfig(h *Host, report func(error)) inference.Config {
 	}
 }
 
-// Listen binds endpoint for the provider's inference provider as a one-hop
+// Listen serves the provider's inference provider on its runtime leaf as a one-hop
 // leaf: calls admitted here use the local engine directly and refuse another
 // native or remote OA delegation.
-func Listen(endpoint string, provider *inference.Provider, runtimePrograms ...string) (*ServiceHost, error) {
-	return inferenceservice.ListenDesignatedLeaf(endpoint, provider, inference.ExecutionLocal, runtimePrograms...)
+func Listen(provider *inference.Provider, runtimePrograms ...string) (*ServiceHost, error) {
+	return inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionLocal, runtimePrograms...)
 }
 
 // ImageOutputLimit is the bound of one published image: 20 MiB, for an image

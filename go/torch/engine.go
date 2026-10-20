@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstraction-facade/go/supervision"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,7 +26,9 @@ import (
 	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"github.com/openabstractions/abstraction-provider-kit/go/devicelost"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
+	"github.com/openabstractions/abstraction-provider-kit/go/gpufamily"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelbytes"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	storage "github.com/openabstractions/abstraction-storage/go"
@@ -120,6 +123,10 @@ var reviewedTorchRuntime = torchRuntime{
 	TargetFamily:  "gfx1151",
 }
 
+// TargetFamily is the graphics family the reviewed PyTorch stack is built
+// for: a computer whose graphics lack it gets no PyTorch launch.
+func TargetFamily() string { return reviewedTorchRuntime.TargetFamily }
+
 // pinnedTorchRuntime is the reviewed stack for a platform; only Windows x64
 // has one.
 func pinnedTorchRuntime(goos, goarch string) (torchRuntime, bool) {
@@ -158,8 +165,10 @@ type TorchEngine struct {
 	Files *programfiles.Verifier
 	// Ready bounds a load; zero reads DefaultVideoReady.
 	Ready time.Duration
-	// Log is the absolute file the engine's stderr is kept in.
-	Log string
+	// Logger is this provider's own logger. Each line the engine writes on
+	// stderr is one record on it, the line under output.private (KIT-P2,
+	// logging LOG-P12); nil keeps only the tail its exit record carries.
+	Logger *slog.Logger
 	// MemoryLimit, when not zero, is the job's per-process memory limit.
 	MemoryLimit uint64
 	// Memory, when set, lends each model file to an engine in its sandbox
@@ -168,6 +177,12 @@ type TorchEngine struct {
 	// handle. A fill that cannot be made lends the file's handle, with one
 	// log line.
 	Memory *ModelMemory
+	// Packages, when set, is OA's model store (provider kit INF-MP17). With
+	// Memory, a file it holds an admitted package of is lent from the
+	// package, and every other file from where it is held. Without Memory
+	// the engine reads each held file through a handle, and each file a
+	// load proves where it lies is recorded as read by path (INF-MP16).
+	Packages *modelpack.Loader
 	// Archive, when set with Memory, is the store a model file missing or
 	// refused where it was placed is filled from: the download archive
 	// (abstraction-download DL-R44), whose files the engine never reads.
@@ -185,9 +200,12 @@ type TorchEngine struct {
 	fixture []string
 	// gpuProbe replaces the path-length gate's system answers; only tests
 	// set it.
-	gpuProbe   *enginelaunch.GPUProbe
-	report     func(error)
-	deviceLost func(p *Process, marker string)
+	gpuProbe *enginelaunch.GPUProbe
+	// gpuFamilies replaces the reading of this computer's graphics
+	// families (gpufamily.Machine); only tests set it.
+	gpuFamilies func() ([]string, error)
+	report      func(error)
+	deviceLost  func(p *Process, marker string)
 	// exited receives the engine's exit record (KIT-P3).
 	exited func(EngineExit)
 }
@@ -439,11 +457,30 @@ func (e TorchEngine) sitePackages(launcher string) (string, error) {
 // (inference INF-EL3, PYTORCH-T4).
 const errGPUPath = "engine:gpu-path"
 
-// gpuGate runs the provider kit's path-length gate on the venv's hipBLASLt
-// and rocBLAS kernel folders before every GPU launch (stack review condition
-// 5) and returns the environment it needs: nothing, or each library's
-// TENSILE_LIBPATH set to the verified 8.3 name of its folder.
+// errGPUFamily is the refusal word of a launch on a computer whose graphics
+// lack the stack's declared target family.
+const errGPUFamily = "engine:gpu-family"
+
+// gpuGate runs before every GPU launch. It refuses a computer whose graphics
+// lack the stack's declared target family, with one sentence. It then runs
+// the provider kit's path-length gate on the venv's hipBLASLt and rocBLAS
+// kernel folders (stack review condition 5) and returns the environment it
+// needs: nothing, or each library's TENSILE_LIBPATH set to the verified 8.3
+// name of its folder.
 func (e TorchEngine) gpuGate() ([]string, error) {
+	if e.runtime.TargetFamily != "" {
+		read := e.gpuFamilies
+		if read == nil {
+			read = gpufamily.Machine
+		}
+		machine, err := read()
+		if err != nil {
+			return nil, refuse(errGPUFamily, "this computer's graphics could not be read: %v", err)
+		}
+		if err := gpufamily.Check("The PyTorch engine", []string{e.runtime.TargetFamily}, machine); err != nil {
+			return nil, refuse(errGPUFamily, "%v", err)
+		}
+	}
 	if e.runtime.Libraries == "" {
 		return nil, nil
 	}
@@ -540,7 +577,7 @@ func (e TorchEngine) present(ctx context.Context, sp TorchSetPlace) error {
 	if err := e.Files.CheckPlaced(ctx, "the PyTorch engine", placedOf(files), e.engineRecord()); err != nil {
 		return fmt.Errorf("the PyTorch interpreter, engine or source files are not the reviewed ones (%w)", err)
 	}
-	if _, err := modelPlaced(sp); err != nil && !e.archiveServes() {
+	if _, err := modelPlaced(sp); err != nil && !e.elsewhereServes() {
 		return err
 	}
 	held, err := e.holdModels(ctx, sp, false)
@@ -835,7 +872,7 @@ func (t *torchProcess) releaseAll() error {
 // the interpreter on the held script with the clean environment and the
 // protocol pipes, and sends sp's load (PYTORCH-T1..T5). Everything held is
 // released once the engine's exit is confirmed.
-func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
+func (e TorchEngine) start(ctx context.Context, sp TorchSetPlace) (*torchProcess, error) {
 	if err := e.configured(); err != nil {
 		return nil, refuse(NoEngine, "%v", err)
 	}
@@ -847,7 +884,7 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 	if err != nil {
 		return nil, refuse(NoEngine, "%v", err)
 	}
-	if _, err := modelPlaced(sp); err != nil && !e.archiveServes() {
+	if _, err := modelPlaced(sp); err != nil && !e.elsewhereServes() {
 		return nil, refuse(NoEngine, "%v", err)
 	}
 	// The path-length gate runs before every launch, as the GPU libraries
@@ -870,11 +907,11 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 	if err := sandbox.CheckLocalPlacement(work); err != nil {
 		return nil, refuse(Unavailable, "the engine's working folder: %v", err)
 	}
-	engineHold, err := e.Files.LaunchPlaced(context.Background(), "the PyTorch engine", placedOf(files), e.engineRecord())
+	engineHold, err := e.Files.LaunchPlaced(ctx, "the PyTorch engine", placedOf(files), e.engineRecord())
 	if err != nil {
 		return nil, refuse(NoEngine, "the Diffusers interpreter, engine or source files: %v", err)
 	}
-	modelHold, err := e.holdModels(context.Background(), sp, true)
+	modelHold, err := e.holdModels(ctx, sp, true)
 	if err != nil {
 		//unchecked: the refusal below is the error returned; a failed close leaves only read-shared handles
 		engineHold.Release()
@@ -915,36 +952,19 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 	if launch != nil {
 		container = launch.SID
 	}
-	var log *engineLog
-	var output io.Writer
-	if e.Log != "" {
-		if log, err = openEngineLog(e.Log, engineLogBytes); err != nil {
-			release()
-			return nil, refuse(Unavailable, "the engine log: %v", err)
-		}
-		output = log
-	}
-	closeLog := func() error {
-		if log != nil {
-			return log.Close()
-		}
-		return nil
-	}
-	lostOutput, lost := engineOutput(output, devicelost.PyTorchEngine, e.deviceLost)
-	if lostOutput == nil {
-		lostOutput = io.Discard
-	}
+	// Each line the engine writes on stderr is one record of this provider,
+	// the line under output.private (KIT-P2).
+	log := newEngineLog(e.Logger, launcher)
+	lostOutput, lost := engineOutput(nil, devicelost.PyTorchEngine, e.deviceLost)
 	inRead, inWrite, err := os.Pipe()
 	if err != nil {
 		release()
-		closeLog()
 		return nil, refuse(Unavailable, "the engine's pipes: %v", err)
 	}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		closePipes(inRead, inWrite)
 		release()
-		closeLog()
 		return nil, refuse(Unavailable, "the engine's pipes: %v", err)
 	}
 	// -I: isolated (no PYTHON* variable, no user site, no script folder on
@@ -956,13 +976,12 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 	// the image set when an image starts the process its video set joins
 	// (KIT-P3, PYTORCH-T10).
 	p, err := startOwned(ownedSpec{Program: launcher, Args: args, Env: env, Dir: work, Stdin: inRead, Stdout: outWrite,
-		Output: lostOutput, MemoryLimit: e.MemoryLimit, Engine: "oa-torch-engine", Model: sp.Set.Name, Exited: e.exited,
+		Output: lostOutput, Log: log, MemoryLimit: e.MemoryLimit, Engine: "oa-torch-engine", Model: sp.Set.Name, Exited: e.exited,
 		Container: container})
 	closePipes(inRead, outWrite)
 	if err != nil {
 		closePipes(inWrite, outRead)
 		release()
-		closeLog()
 		if container != "" {
 			return nil, refuse(EngineSandbox, "the engine's start in its sandbox: %v", err)
 		}
@@ -980,7 +999,7 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 	go func() {
 		<-processExited
 		closePipes(inWrite, outRead)
-		cleanupErr := errors.Join(release(), t.releaseAll(), closeLog())
+		cleanupErr := errors.Join(release(), t.releaseAll())
 		if cleanupErr != nil && e.report != nil {
 			e.report(fmt.Errorf("pytorch: post-exit cleanup of the engine: %w", cleanupErr))
 		}
@@ -988,20 +1007,17 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 	}()
 	t.bootstrap = func(ctx context.Context) error {
 		// Python finishes configuring its standard handles before hello. A
-		// lent handle during startup can be reused by Python as a pipe.
-		timer := time.NewTimer(10 * time.Second)
-		defer timer.Stop()
+		// lent handle during startup can be reused by Python as a pipe. The
+		// hello is awaited within the load's own deadline.
 		select {
 		case <-conn.hello:
 			// The PID is a selector; LendTo proves its live job and SID.
 		case <-conn.closed:
 			return refuse(Unavailable, "the engine ended before its hello: %v", conn.broken())
-		case <-timer.C:
-			return refuse(Unavailable, "the engine did not send its hello")
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		load, err := t.loadMessage(sp, modelHold)
+		load, err := t.loadMessage(ctx, sp, modelHold)
 		if err != nil {
 			return refuse(Unavailable, "the load message: %v", err)
 		}
@@ -1034,15 +1050,15 @@ func (e TorchEngine) start(sp TorchSetPlace) (*torchProcess, error) {
 
 // add proves and holds sp's model files and asks the running engine to load
 // sp beside the sets it holds (PYTORCH-T10). The files stay held until sp
-// unloads or the engine exits.
-func (t *torchProcess) add(sp TorchSetPlace) (*torchSetState, error) {
+// unloads or the engine exits. ctx is the loading caller's context.
+func (t *torchProcess) add(ctx context.Context, sp TorchSetPlace) (*torchSetState, error) {
 	if t.exited() {
 		return nil, errTorchEngineChanged
 	}
-	if _, err := modelPlaced(sp); err != nil && !t.engine.archiveServes() {
+	if _, err := modelPlaced(sp); err != nil && !t.engine.elsewhereServes() {
 		return nil, refuse(NoEngine, "%v", err)
 	}
-	hold, err := t.engine.holdModels(context.Background(), sp, true)
+	hold, err := t.engine.holdModels(ctx, sp, true)
 	if err != nil {
 		return nil, refuse(NoEngine, "the %s files: %v", sp.Set.Name, err)
 	}
@@ -1051,7 +1067,7 @@ func (t *torchProcess) add(sp TorchSetPlace) (*torchSetState, error) {
 		hold.Release()
 		return nil, errTorchEngineChanged
 	}
-	load, err := t.loadMessage(sp, hold)
+	load, err := t.loadMessage(ctx, sp, hold)
 	if err != nil {
 		t.release(sp.Set.Name)
 		return nil, refuse(Unavailable, "the load message: %v", err)
@@ -1089,7 +1105,7 @@ func finalOf(files []engineFile, finals []string, role string) string {
 // the engine adds to its path, the held final path of each file by role,
 // the set's source modules and key tables, the options, the dispatch row's
 // fixes and the preset.
-func (t *torchProcess) loadMessage(sp TorchSetPlace, held *heldModels) (map[string]any, error) {
+func (t *torchProcess) loadMessage(ctx context.Context, sp TorchSetPlace, held *heldModels) (map[string]any, error) {
 	if len(t.finals) != len(t.files) || len(held.Paths()) != len(sp.Set.Files) {
 		return nil, errors.New("the held files do not match the proof")
 	}
@@ -1119,7 +1135,7 @@ func (t *torchProcess) loadMessage(sp TorchSetPlace, held *heldModels) (map[stri
 	}
 	// The model files come last: in the sandbox each is a handle lent to
 	// the engine, which nothing after it may fail to send.
-	modelFiles, err := t.modelFiles(sp, held)
+	modelFiles, err := t.modelFiles(ctx, sp, held)
 	if err != nil {
 		return nil, err
 	}

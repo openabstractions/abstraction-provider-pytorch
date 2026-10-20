@@ -1,0 +1,86 @@
+name: Engine installer (unsigned)
+run-name: installer unsigned v${{ inputs.version }} redist ${{ inputs.redist_sha }}
+
+# Builds this provider's engine MSI unsigned with redist's reviewed engine
+# tooling at an exact commit. redist's app-signing workflow admits this run
+# and signs the same commit's build. No signing secret is used here.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Provider module version, X.Y.Z
+        required: true
+        type: string
+      redist_sha:
+        description: Exact openabstractions/redist commit whose engine tooling builds the MSI
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-installer-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  unsigned:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      ENGINE: ${{ github.event.repository.name == 'abstraction-provider-lemonade' && 'lemonade' || 'pytorch' }}
+      SOURCE_ID: ${{ github.event.repository.name == 'abstraction-provider-lemonade' && 'lemonadeimage' || 'pytorchimage' }}
+      GOWORK: 'off'
+    steps:
+      - name: Require exact inputs
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          REDIST_SHA: ${{ inputs.redist_sha }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be X.Y.Z"; exit 1; }
+          [[ "$REDIST_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "redist_sha must be a full lowercase commit"; exit 1; }
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          repository: openabstractions/redist
+          ref: ${{ inputs.redist_sha }}
+          path: redist
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          cache: false
+      - name: Pinned WiX
+        shell: bash
+        working-directory: redist
+        run: |
+          python windows/wix_packages.py --dest "$RUNNER_TEMP/wix-packages" --env "$GITHUB_ENV"
+      - name: Select pinned WiX
+        shell: bash
+        run: |
+          dotnet tool install --global wix --version "$WIX_VERSION" --configfile "$WIX_NUGET_CONFIG"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Build the unsigned engine installer
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python redist/windows/engines/release_engine.py build --engine "$ENGINE" --version "$VERSION" \
+            --out "$RUNNER_TEMP/engine" --sign none --src "$SOURCE_ID=$GITHUB_WORKSPACE/source"
+          mkdir -p unsigned/release unsigned/program/payload/tools
+          cp -r "$RUNNER_TEMP/engine/release/." unsigned/release/
+          cp -r "$RUNNER_TEMP/engine/program/payload/tools/." unsigned/program/payload/tools/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: engine-unsigned-${{ inputs.version }}-${{ github.run_attempt }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 14

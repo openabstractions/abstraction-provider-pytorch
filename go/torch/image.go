@@ -285,7 +285,7 @@ func (k *torchImage) Run(ctx context.Context, model string, req wire.ImageReques
 		return imageReply(wire.ReplyOutcomeUnavailable, imageEngineLost)
 	}
 	defer end()
-	emit(1, "loading model")
+	emit(0, "loading model")
 	running, release, err := k.shared.acquire(ctx, k.sp.Set.Name)
 	if ctx.Err() != nil {
 		if release != nil {
@@ -313,12 +313,10 @@ func (k *torchImage) Run(ctx context.Context, model string, req wire.ImageReques
 // admitImageGPU waits while the machine is in Modern Standby or the driver
 // is coming back from a reset, and returns the word that refuses the image
 // otherwise, or "" once it may run (RES-G3..RES-G5, PYTORCH-G1). The wait
-// lasts at most the request's own deadline, or gpuWaitBound when it has
-// none; at the bound the image is refused with the guard's word, gpu:standby
-// while the PC sleeps.
+// lasts as long as the request's context: its deadline, or its cancel when
+// it has none. When the context ends, the image is refused with the guard's
+// word, gpu:standby while the PC sleeps.
 func admitImageGPU(ctx context.Context, gpu *gpufault.Guard, fp gpufault.Fingerprint, emit func(int64, string)) string {
-	bound := time.NewTimer(gpuWaitBound)
-	defer bound.Stop()
 	for {
 		err := gpu.AdmitRequest(ctx, fp)
 		var refused *gpufault.Refusal
@@ -332,19 +330,12 @@ func admitImageGPU(ctx context.Context, gpu *gpufault.Guard, fp gpufault.Fingerp
 		timer := time.NewTimer(gpuWait)
 		select {
 		case <-timer.C:
-		case <-bound.C:
-			timer.Stop()
-			return refused.Word
 		case <-ctx.Done():
 			timer.Stop()
 			return refused.Word
 		}
 	}
 }
-
-// gpuWaitBound is the longest an image without its own deadline waits for
-// the GPU to come back from standby or a reset.
-var gpuWaitBound = 2 * time.Minute
 
 // imageSeed is a seed drawn for one image: image@1 names none.
 func imageSeed() (int64, error) {
@@ -373,8 +364,9 @@ func (k *torchImage) generate(ctx context.Context, running *torchProcess, prompt
 	defer running.conn.end(sink)
 	job := map[string]any{"op": "generate", "set": name, "id": id, "prompt": prompt, "seed": seed, "width": width, "height": height}
 	if err := running.conn.send(job, nil); err != nil {
+		word := k.lost(ctx, fp)
 		k.shared.stop(running, name, "image engine lost")
-		return imageReply(wire.ReplyOutcomeUnavailable, k.lost(ctx, fp))
+		return imageReply(wire.ReplyOutcomeUnavailable, word)
 	}
 	emit(5, "generating")
 	share := int64(k.sp.Set.StepShare[""])
@@ -410,11 +402,13 @@ func (k *torchImage) generate(ctx context.Context, running *torchProcess, prompt
 			k.shared.stop(running, name, "image time limit")
 			return imageReply(wire.ReplyOutcomeUnavailable, imageEngineTimeout)
 		case <-running.conn.closed:
-			k.shared.stop(running, name, "image engine lost")
 			if ctx.Err() != nil {
+				k.shared.stop(running, name, "image engine lost")
 				return imageReply(wire.ReplyOutcomeCancelled, "caller")
 			}
-			return imageReply(wire.ReplyOutcomeUnavailable, k.lost(ctx, fp))
+			word := k.lost(ctx, fp)
+			k.shared.stop(running, name, "image engine lost")
+			return imageReply(wire.ReplyOutcomeUnavailable, word)
 		case m := <-sink.messages:
 			switch m.Type {
 			case "progress":
@@ -462,8 +456,9 @@ func (k *torchImage) generate(ctx context.Context, running *torchProcess, prompt
 					case <-running.process.exited:
 					case <-time.After(deviceLostConfirm):
 					}
+					word := k.lost(ctx, fp)
 					k.shared.stop(running, name, "image engine lost its device")
-					return imageReply(wire.ReplyOutcomeUnavailable, k.lost(ctx, fp))
+					return imageReply(wire.ReplyOutcomeUnavailable, word)
 				case "input":
 					return imageReply(wire.ReplyOutcomeUnavailable, imageEngineRefused)
 				default:
@@ -477,6 +472,9 @@ func (k *torchImage) generate(ctx context.Context, running *torchProcess, prompt
 // lost is the word an image whose engine went away fails with: gpu:reset
 // when a driver reset is recorded within the Guard's window of the loss,
 // which also quarantines the request, else engine:lost (RES-G2, RES-G3).
+// It runs at the loss, before the engine's stop: a slow stop or lease
+// release would otherwise age the reset record out of the window and close
+// the fault's record before the request joins it.
 func (k *torchImage) lost(ctx context.Context, fp gpufault.Fingerprint) string {
 	gpu := k.host.options.GPU
 	if gpu == nil {

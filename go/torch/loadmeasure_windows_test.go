@@ -4,6 +4,7 @@ package torch
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -184,7 +185,7 @@ func TestMeasureModelLoad(t *testing.T) {
 			if !ok {
 				t.Fatalf("the %s store does not find %s", store.Name(), f.sha)
 			}
-			uri, err := m.lendTo(VideoModelFile{Name: filepath.Base(f.path), Size: f.size, SHA256: f.sha}, store, ref, dup, nil)
+			uri, err := m.lendTo(context.Background(), VideoModelFile{Name: filepath.Base(f.path), Size: f.size, SHA256: f.sha}, store, ref, dup, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

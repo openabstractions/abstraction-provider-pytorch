@@ -10,10 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
-
-	"github.com/openabstractions/abstraction-facade/go-core/childproc"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -22,7 +18,11 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/recordfile"
+	"github.com/openabstractions/abstraction-provider-kit/go/noreplace"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
+	"github.com/openabstractions/abstraction-provider-pytorch/go/internal/pythonbase"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -142,7 +142,8 @@ type ComponentInstall struct {
 	// Source is AMD's Hummingbird-XT infer/ folder when it lies outside the
 	// engine folder, granted read and execute; empty for none.
 	Source string
-	// Compile byte-compiles the venv's site-packages, as pip does.
+	// Deprecated: Setup leaves bytecode caches alone. Compile is accepted
+	// for callers built against older versions of the installer.
 	Compile bool
 	// Out receives one line per step.
 	Out io.Writer
@@ -180,7 +181,7 @@ func InstallComponent(ctx context.Context, o ComponentInstall) error {
 		o.Out = io.Discard
 	}
 	paths := append([]string{o.Root, o.PythonHome, o.State, o.EngineDir(), o.BaseDir(), o.BaseDir() + ".part",
-		o.Venv(), o.Python(), o.sitePackages(), o.Manifest()}, o.Wheels...)
+		o.Venv(), o.Python(), o.sitePackages(), filepath.Join(o.Venv(), lockMarker), o.Manifest()}, o.Wheels...)
 	paths = append(paths, sandboxFolders(o.State)...)
 	if o.Source != "" {
 		paths = append(paths, o.Source)
@@ -197,6 +198,13 @@ func InstallComponent(ctx context.Context, o ComponentInstall) error {
 	if err != nil {
 		return err
 	}
+	if err := o.checkExistingInstall(); err != nil {
+		var conflict installFolderConflict
+		if errors.As(err, &conflict) {
+			return fmt.Errorf("The files in %s can't be safely reused, so nothing was changed.", string(conflict))
+		}
+		return err
+	}
 	// The root itself is the first effect. When it was absent, no persisted
 	// manifest could own it; after creation Profile keys its actual file ID.
 	if err := os.MkdirAll(o.Root, 0o700); err != nil {
@@ -211,12 +219,6 @@ func InstallComponent(ctx context.Context, o ComponentInstall) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(o.EngineDir(), 0o700); err != nil {
-		return err
-	}
-	if err := sandbox.CheckLocalPlacement(o.EngineDir()); err != nil {
-		return err
-	}
 	s, err := sandbox.Begin(o.Manifest(), profile)
 	if errors.Is(err, sandbox.ErrInUse) {
 		return fmt.Errorf("%w (pytorchd serve runs the engine; stop it, or wait for its idle time, then run Setup again)", err)
@@ -225,6 +227,15 @@ func InstallComponent(ctx context.Context, o ComponentInstall) error {
 		return err
 	}
 	defer s.Close()
+	if err := o.checkInstallingEngineFiles(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(o.EngineDir(), 0o700); err != nil {
+		return err
+	}
+	if err := sandbox.CheckLocalPlacement(o.EngineDir()); err != nil {
+		return err
+	}
 	say := func(format string, a ...any) {
 		//unchecked: progress lines; the returned error reports the outcome
 		fmt.Fprintf(o.Out, format+"\n", a...)
@@ -270,25 +281,6 @@ func InstallComponent(ctx context.Context, o ComponentInstall) error {
 
 func (o ComponentInstall) sitePackages() string {
 	return filepath.Join(o.Venv(), filepath.FromSlash(o.runtime.SitePackages))
-}
-
-// baseExcluded are the folders of a python.org install the engine never
-// uses: the test suite, IDLE, Tk, the demos, pip's bundled wheels, and
-// whatever the person installed into its site-packages.
-var baseExcluded = []string{"Lib/test", "Lib/idlelib", "Lib/tkinter", "Lib/turtledemo", "Lib/ensurepip", "Lib/site-packages"}
-
-// keepBase is the interpreter copy policy shared by installation and input
-// packaging. Package preparation never includes the person's site-packages.
-// It never includes a __pycache__ folder either: the interpreter writes one
-// whenever a standard module is first imported, so its contents follow the
-// person's use rather than python.org's release, and the engine runs with -B
-// and writes none.
-func keepBase(rel string, directory bool) bool {
-	if directory {
-		return (strings.Contains(rel, "/") || rel == "DLLs" || rel == "Lib") && !slices.Contains(baseExcluded, rel) &&
-			path.Base(rel) != "__pycache__"
-	}
-	return strings.Contains(rel, "/") || strings.HasSuffix(rel, ".exe") || strings.HasSuffix(rel, ".dll") || rel == "LICENSE.txt"
 }
 
 // ComponentInputs is the read-only roster of the reviewed local inputs used
@@ -393,7 +385,7 @@ func componentInputs(ctx context.Context, pythonHome string, folders []string, s
 			if entry.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 				return fmt.Errorf("%s is a link or a junction", filepath.Join(folder, entry.Name()))
 			}
-			if !keepBase(name, entry.IsDir()) {
+			if !pythonbase.Keep(name, entry.IsDir()) {
 				continue
 			}
 			file := filepath.Join(folder, entry.Name())
@@ -438,20 +430,80 @@ func componentInputs(ctx context.Context, pythonHome string, folders []string, s
 	return manifest, manifest.Validate()
 }
 
-// installInterpreter copies the base interpreter from PythonHome unless the
-// component's copy already proves against the pins: the interpreter and
-// its DLLs at the top, DLLs\ and Lib\ but baseExcluded. The copy is made
-// beside the folder and renamed into place once its pins prove.
+type installFolderConflict string
+
+func (e installFolderConflict) Error() string {
+	return (&fs.PathError{Op: "install", Path: string(e), Err: fs.ErrExist}).Error()
+}
+
+func existingInstallFolder(path string) (bool, error) {
+	if err := sandbox.CheckLocalPlacement(path); err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !info.IsDir():
+		return false, installFolderConflict(path)
+	default:
+		return true, nil
+	}
+}
+
+func (o ComponentInstall) checkExistingInstall() error {
+	part := o.BaseDir() + ".part"
+	if _, err := os.Lstat(part); !errors.Is(err, os.ErrNotExist) {
+		return installFolderConflict(part)
+	}
+	if exists, err := existingInstallFolder(o.BaseDir()); err != nil {
+		return err
+	} else if exists && o.verifyBase(o.BaseDir()) != nil {
+		return installFolderConflict(o.BaseDir())
+	}
+	if exists, err := existingInstallFolder(o.Venv()); err != nil {
+		return err
+	} else if exists && o.verifyVenv() != nil {
+		return installFolderConflict(o.Venv())
+	}
+	_, err := o.lockInstalled()
+	return err
+}
+
+// checkInstallingEngineFiles runs after Begin has recorded Installing, and
+// before Setup creates or writes any engine files.
+func (o ComponentInstall) checkInstallingEngineFiles() error {
+	err := o.checkExistingInstall()
+	if err == nil {
+		return nil
+	}
+	folder := o.Root
+	var conflict installFolderConflict
+	if errors.As(err, &conflict) {
+		folder = string(conflict)
+	}
+	return errors.Join(fmt.Errorf("The PyTorch files in %s can't be safely reused, so they were kept. PyTorch isn't ready.", folder), err)
+}
+
+// installInterpreter keeps a verified interpreter or publishes one new copy
+// from PythonHome. An earlier partial copy stays where it was found.
 func (o ComponentInstall) installInterpreter(ctx context.Context) error {
-	if o.verifyBase(o.BaseDir()) == nil {
+	part := o.BaseDir() + ".part"
+	if _, err := os.Lstat(part); !errors.Is(err, os.ErrNotExist) {
+		return installFolderConflict(part)
+	}
+	if exists, err := existingInstallFolder(o.BaseDir()); err != nil {
+		return err
+	} else if exists {
+		if o.verifyBase(o.BaseDir()) != nil {
+			return installFolderConflict(o.BaseDir())
+		}
 		return nil
 	}
 	if err := o.verifyBase(o.PythonHome); err != nil {
 		return fmt.Errorf("%s is not python.org's CPython %s for this platform: %w", o.PythonHome, o.runtime.PythonVersion, err)
-	}
-	part := o.BaseDir() + ".part"
-	if err := removeTree(part); err != nil {
-		return err
 	}
 	if err := copyBase(o.PythonHome, part, ""); err != nil {
 		return err
@@ -459,10 +511,7 @@ func (o ComponentInstall) installInterpreter(ctx context.Context) error {
 	if err := o.verifyBase(part); err != nil {
 		return fmt.Errorf("the copy of the base interpreter: %w", err)
 	}
-	if err := removeTree(o.BaseDir()); err != nil {
-		return err
-	}
-	return retryInterpreterRename(ctx, func() error { return os.Rename(part, o.BaseDir()) })
+	return recordfile.RetryHeld(ctx, o.BaseDir(), func() error { return noreplace.RenameNew(part, o.BaseDir()) })
 }
 
 // verifyBase proves the pinned base interpreter files in dir by size and
@@ -497,7 +546,7 @@ func verifyFile(p string, pin programfiles.File) error {
 // copyBase copies from into to, rel being the slash path below the base
 // interpreter's folder; a link or junction is refused.
 func copyBase(from, to, rel string) error {
-	if err := os.MkdirAll(to, 0o700); err != nil {
+	if err := os.Mkdir(to, 0o700); err != nil {
 		return err
 	}
 	list, err := os.ReadDir(from)
@@ -513,7 +562,7 @@ func copyBase(from, to, rel string) error {
 		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 			return fmt.Errorf("%s is a link or a junction", src)
 		}
-		if !keepBase(r, d.IsDir()) {
+		if !pythonbase.Keep(r, d.IsDir()) {
 			continue
 		}
 		if d.IsDir() {
@@ -535,7 +584,7 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -546,37 +595,125 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-// installVenv makes the venv from the copied interpreter without pip,
-// unless one already stands whose launcher and pyvenv.cfg prove; a venv
-// that does not prove is made again.
+// installVenv keeps a verified venv or creates it at an unused path.
 func (o ComponentInstall) installVenv(ctx context.Context) error {
-	check := func() error {
-		if err := verifyFile(o.Python(), o.runtime.Python); err != nil {
-			return err
-		}
-		data, err := os.ReadFile(filepath.Join(o.Venv(), "pyvenv.cfg"))
-		if err != nil {
-			return err
-		}
-		home, err := checkPyvenv(data, o.runtime.PythonVersion)
-		if err != nil {
-			return err
-		}
-		if same, err := identity.SameFile(home, o.BaseDir()); err != nil || !same {
-			return fmt.Errorf("the venv's home %s is not %s", home, o.BaseDir())
+	if exists, err := existingInstallFolder(o.Venv()); err != nil {
+		return err
+	} else if exists {
+		if o.verifyVenv() != nil {
+			return installFolderConflict(o.Venv())
 		}
 		return nil
 	}
-	if check() == nil {
-		return nil
-	}
-	if err := removeTree(o.Venv()); err != nil {
+	launcher, err := o.readVenvLauncher(ctx)
+	if err != nil {
 		return err
 	}
-	if err := run(ctx, filepath.Join(o.BaseDir(), "python.exe"), "-I", "-m", "venv", "--without-pip", o.Venv()); err != nil {
-		return fmt.Errorf("make the venv: %w", err)
+	engine, err := programfiles.HoldDirectory(o.EngineDir())
+	if err != nil {
+		return err
 	}
-	return check()
+	//unchecked: this hold only keeps the existing parent in place
+	defer engine.Release()
+	if o.runtime.SitePackages != reviewedTorchRuntime.SitePackages {
+		return errors.New("the pinned PyTorch stack names an unexpected site-packages folder")
+	}
+	site := o.sitePackages()
+	for _, dir := range []string{o.Venv(), filepath.Dir(o.Python()), filepath.Dir(site), site} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+		held, err := programfiles.HoldDirectory(dir)
+		if err != nil {
+			return err
+		}
+		//unchecked: this hold only keeps the new directory in place
+		defer held.Release()
+	}
+	if err := writeVenvFile(ctx, o.Python(), launcher); err != nil {
+		return err
+	}
+	// CPython's Windows launcher resolves the base from home. The provider
+	// runs the launcher directly and adds only this venv's site-packages.
+	cfg := fmt.Sprintf("home = %s\ninclude-system-site-packages = false\nversion = %s\n", o.BaseDir(), o.runtime.PythonVersion)
+	if err := writeVenvFile(ctx, filepath.Join(o.Venv(), "pyvenv.cfg"), []byte(cfg)); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return o.verifyVenv()
+}
+
+// readVenvLauncher reads and proves the bytes from one source handle. The
+// caller installs that buffer so a later change to the source name or file
+// cannot change what Setup writes.
+func (o ComponentInstall) readVenvLauncher(ctx context.Context) ([]byte, error) {
+	source := filepath.Join(o.BaseDir(), "Lib", "venv", "scripts", "nt", "python.exe")
+	held, err := fileid.Open(ctx, fileid.Self, source, fileid.Options{Links: fileid.RefuseLinks, Read: true})
+	if err != nil {
+		return nil, err
+	}
+	//unchecked: the held source is read-only and no bytes are written to it
+	defer held.Close()
+	f := held.File()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	pin := o.runtime.Python
+	if !info.Mode().IsRegular() || info.Size() != pin.Size {
+		return nil, fmt.Errorf("%s is not the pinned file", source)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, pin.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if int64(len(data)) != pin.Size || hex.EncodeToString(sum[:]) != pin.SHA256 {
+		return nil, fmt.Errorf("%s is not the pinned file", source)
+	}
+	return data, nil
+}
+
+func writeVenvFile(ctx context.Context, path string, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
+func (o ComponentInstall) verifyVenv() error {
+	if err := verifyFile(o.Python(), o.runtime.Python); err != nil {
+		return err
+	}
+	cfg := filepath.Join(o.Venv(), "pyvenv.cfg")
+	if err := sandbox.CheckLocalPlacement(cfg); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(cfg)
+	if err != nil {
+		return err
+	}
+	home, err := checkPyvenv(data, o.runtime.PythonVersion)
+	if err != nil {
+		return err
+	}
+	if same, err := identity.SameFile(home, o.BaseDir()); err != nil || !same {
+		return fmt.Errorf("the venv's home %s is not %s", home, o.BaseDir())
+	}
+	return nil
 }
 
 type lockedWheel struct{ Path, SHA256 string }
@@ -597,28 +734,55 @@ func lockedWheels(entries []lockEntry, folders []string) ([]lockedWheel, error) 
 	return files, nil
 }
 
-// installLock installs every lock entry's wheel into a fresh site-packages
-// unless the venv already holds this lock, and reports whether it did.
-func (o ComponentInstall) installLock(ctx context.Context, entries []lockEntry) (bool, error) {
-	sum := sha256.Sum256(o.lock)
-	digest := hex.EncodeToString(sum[:])
+func (o ComponentInstall) lockInstalled() (bool, error) {
+	site := o.sitePackages()
+	exists, err := existingInstallFolder(site)
+	if err != nil {
+		return false, err
+	}
+	var files []os.DirEntry
+	if exists {
+		files, err = os.ReadDir(site)
+		if err != nil {
+			return false, err
+		}
+	}
 	marker := filepath.Join(o.Venv(), lockMarker)
-	if held, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(held)) == digest {
+	info, err := os.Lstat(marker)
+	if errors.Is(err, os.ErrNotExist) && len(files) == 0 {
 		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > sha256.Size*2+2 || len(files) == 0 {
+		return false, installFolderConflict(site)
+	}
+	sum := sha256.Sum256(o.lock)
+	held, err := os.ReadFile(marker)
+	if err != nil || strings.TrimSpace(string(held)) != hex.EncodeToString(sum[:]) {
+		return false, installFolderConflict(site)
+	}
+	return true, nil
+}
+
+// installLock installs the reviewed wheels into an empty or new site-packages.
+// Creation is exclusive, including wheel files outside site-packages.
+func (o ComponentInstall) installLock(ctx context.Context, entries []lockEntry) (bool, error) {
+	if ready, err := o.lockInstalled(); err != nil || ready {
+		return false, err
 	}
 	files, err := lockedWheels(entries, o.Wheels)
 	if err != nil {
 		return false, err
 	}
-	//unchecked: an absent marker is what a fresh venv has
-	os.Remove(marker)
 	site := o.sitePackages()
-	if err := removeTree(site); err != nil {
-		return false, err
-	}
+	// venv normally made this folder; creating an absent one also supports
+	// the fixed standalone installer layout.
 	if err := os.MkdirAll(site, 0o700); err != nil {
 		return false, err
 	}
+	if ready, err := o.lockInstalled(); err != nil || ready {
+		return false, err
+	}
+
 	for _, whl := range files {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -627,32 +791,14 @@ func (o ComponentInstall) installLock(ctx context.Context, entries []lockEntry) 
 			return false, err
 		}
 	}
-	if o.Compile {
-		// Compile failures are pip's to ignore too: a module that does not
-		// compile is compiled again in memory when it is imported. This
-		// interpreter runs outside the sandbox, so no wheel may reach it:
-		// it is the base interpreter, whose folder no wheel writes (a
-		// wheel's files stay in the venv, and none replaces the venv's
-		// launcher or pyvenv.cfg), and -S keeps the site module from
-		// executing the .pth files the wheels placed; compileall imports
-		// the standard library alone.
-		//unchecked: see above
-		run(ctx, filepath.Join(o.BaseDir(), "python.exe"), "-I", "-S", "-m", "compileall", "-q", "-j", "0", site)
-	}
-	return true, os.WriteFile(marker, []byte(digest+"\n"), 0o600)
-}
-
-// run runs one Setup step's program with an environment of the system's
-// own folders alone.
-func run(ctx context.Context, program string, args ...string) error {
-	cmd := childproc.Hidden(exec.CommandContext(ctx, program, args...))
-	root := os.Getenv("SystemRoot")
-	cmd.Env = []string{"SystemRoot=" + root, "PATH=" + filepath.Join(root, "System32")}
-	out, err := cmd.CombinedOutput()
+	marker := filepath.Join(o.Venv(), lockMarker)
+	out, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("%s: %w: %s", filepath.Base(program), err, strings.TrimSpace(string(out)))
+		return false, err
 	}
-	return nil
+	sum := sha256.Sum256(o.lock)
+	_, err = fmt.Fprintln(out, hex.EncodeToString(sum[:]))
+	return true, errors.Join(err, out.Close())
 }
 
 // removeTree removes a folder Setup made, after confirming it holds no link
@@ -676,17 +822,13 @@ func removeTree(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// RemoveComponent removes the PyTorch engine (TODO D5a): its sandbox
-// first, which refuses while an engine runs, revokes every grant, proves
-// no path still names the container and deletes the profile (KIT-S4), then
-// the engine folder Setup made. The engine's state and the person's model
-// files stay.
-func RemoveComponent(c Component, out io.Writer) (*sandbox.Removal, error) {
-	return removeComponent(c, out, sandbox.Remove, sandbox.Profiles, removeTree)
+// RemoveComponent keeps the engine and its sandbox while removal is unavailable.
+func RemoveComponent(Component, io.Writer) (*sandbox.Removal, error) {
+	return nil, errors.New("PyTorch can't be removed in this version. Nothing was changed.")
 }
 
 // The ordinary fixture supplies sandbox replies without creating profiles or
-// changing grants. Production always passes the existing sandbox/tree owners.
+// changing grants.
 func removeComponent(c Component, out io.Writer, removeSandbox func(string, bool) (*sandbox.Removal, error), profiles func(string) ([]string, error), removeEngine func(string) error) (*sandbox.Removal, error) {
 	if err := sandbox.CheckLocalPlacement(c.Root); err != nil {
 		return nil, err

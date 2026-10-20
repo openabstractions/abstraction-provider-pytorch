@@ -2,6 +2,7 @@ package torch
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,21 +17,59 @@ func standbyRig(t *testing.T) *gpuRig {
 	return r
 }
 
-// An image held by standby is refused gpu:standby at the wait bound.
-func TestImageGPUWaitEndsAtBound(t *testing.T) {
+// An image without a deadline waits in standby until its caller cancels,
+// with no bound of its own, and is refused gpu:standby.
+func TestImageGPUWaitWithoutDeadlineEndsAtTheCallersCancel(t *testing.T) {
 	r := standbyRig(t)
-	old := gpuWaitBound
-	gpuWaitBound = 300 * time.Millisecond
-	t.Cleanup(func() { gpuWaitBound = old })
-	start := time.Now()
-	word := admitImageGPU(context.Background(), r.guard, gpufault.Fingerprint{}, func(int64, string) {})
-	if word != gpufault.WordStandby {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waiting := make(chan struct{}, 1)
+	done := make(chan string, 1)
+	go func() {
+		done <- admitImageGPU(ctx, r.guard, gpufault.Fingerprint{}, func(_ int64, message string) {
+			if message == "waiting for the GPU" {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+			}
+		})
+	}()
+	<-waiting
+	select {
+	case word := <-done:
+		t.Fatalf("the wait ended with %q before the caller cancelled", word)
+	default:
+	}
+	cancel()
+	if word := <-done; word != gpufault.WordStandby {
 		t.Fatalf("word %q", word)
 	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("waited %s", d)
+}
+
+// expiring is a caller context with a deadline the test reaches when it
+// chooses: Err is context.DeadlineExceeded once expire runs.
+type expiring struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiring() *expiring {
+	return &expiring{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (e *expiring) Deadline() (time.Time, bool) { return time.Now().Add(time.Hour), true }
+func (e *expiring) Done() <-chan struct{}       { return e.done }
+func (e *expiring) Err() error {
+	select {
+	case <-e.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
 }
+func (e *expiring) expire() { e.once.Do(func() { close(e.done) }) }
 
 // An image whose own deadline passes in standby is refused gpu:standby.
 func TestImageGPUWaitEndsAtRequestDeadline(t *testing.T) {

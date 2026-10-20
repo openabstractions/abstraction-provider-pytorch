@@ -10,8 +10,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go-core/crashoutput"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"io"
 	"log/slog"
 	"os"
@@ -19,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openabstractions/abstraction-download/go/archive"
@@ -27,6 +31,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	"github.com/openabstractions/abstraction-provider-kit/go/engineproc"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	"github.com/openabstractions/abstraction-provider-kit/go/providerhost"
 	"github.com/openabstractions/abstraction-provider-kit/go/quarantine"
@@ -76,7 +81,6 @@ Usage:
   pytorchd setup inputs --python-home DIR --wheels DIR... --source REPO
   pytorchd setup install --python-home DIR --wheels DIR... [--root DIR]
                  [--state DIR] [--source DIR] [--no-compile]
-  pytorchd setup remove [--root DIR] [--expected-root-key KEY]
   pytorchd serve --endpoint NAME [--python PATH] [--root DIR] [--source DIR]
                  [--video-model SET [--video-model-option NAME=VALUE]...]
                  [--image-model SET]... [--resource-endpoint PATH]
@@ -84,6 +88,7 @@ Usage:
                  [--ready DURATION] [--video-time-limit DURATION]
                  [--image-time-limit DURATION] [--memory-limit BYTES]
                  [--runtime-program PATH]... [--state DIR]
+                 [--model-store DIR]
   pytorchd engine check [--set SET] [--python PATH] [--root DIR] [--source DIR]
                  [--state DIR]
   pytorchd models install [--set SET] --from DIR... [--home DIR]
@@ -105,9 +110,6 @@ Commands:
                   wheels from the --wheels folders with every file checked
                   against its RECORD, and create the sandbox's profile and
                   grants, each recorded first; refused while the engine runs
-  setup remove    remove the sandbox's grants and profile, proving every
-                  access list is as it was, then the engine folder; the
-                  provider's state and the model files stay
   serve           answer video@1 for --video-model and image@1 for
                   --image-model on the identity-bound local endpoint NAME, for
                   the designated runtime program, until interrupted; a video
@@ -142,7 +144,7 @@ Options:
                            folder the base interpreter is copied from
   --wheels DIR             setup install: a folder holding the lean lock's
                            wheels, searched with its subfolders; repeatable
-  --no-compile             setup install: write no bytecode into the venv
+  --no-compile             setup install: accepted for compatibility
   --source DIR             AMD's Hummingbird-XT infer/ folder at the reviewed
                            commit, for hummingbird-xt-i2v; default
                            $PYTORCH_SOURCE
@@ -167,6 +169,12 @@ Options:
                            Windows (43 GiB video, 25 GiB image, 55 GiB both)
   --state DIR              this provider's private state; default
                            <account data>\OpenAbstractions\providers\pytorch
+  --model-store DIR        serve: OA's model store, whose admitted packages
+                           model files are filled from; default the
+                           runtime's under
+                           %LOCALAPPDATA%\openabstractions\runtime-v1\models;
+                           an empty value loads every file from where it is
+                           held
   --set SET                engine check and models: the reviewed PyTorch
                            model set; default hummingbird-xt-i2v
   --from DIR               models install: a folder that may hold the set's
@@ -190,6 +198,10 @@ the runtime writes that rule for a declared provider that names card:0.
 `
 
 func main() {
+	// The runtime that launched this provider names a crash output file
+	// and reads it after an exit (logging LOG-S18).
+	//unchecked: crash capture is diagnostics; the provider runs without it
+	_ = crashoutput.CrashOutputFromEnvironment()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
 
@@ -237,6 +249,79 @@ type repeated []string
 func (r *repeated) String() string     { return strings.Join(*r, ",") }
 func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
 
+// serveLeaseService preserves the holder's ordinary and no-yield reads.
+type serveLeaseService interface {
+	holder.Leases
+	holder.FreeLeases
+	Holders(string, bool) (resource.ResourceState, error)
+}
+
+// serveLeases records unsettled release calls, including a grant the holder
+// could never attach to a resident. Only an applied Release on that grant
+// clears its diagnostic.
+type serveLeases struct {
+	serveLeaseService
+	mu       sync.Mutex
+	failures map[string]error
+}
+
+var errServeReleaseUnconfirmed = errors.New("lease service did not confirm the release")
+
+func (l *serveLeases) Release(id string) (resource.LeaseChange, error) {
+	change, err := l.serveLeaseService.Release(id)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err == nil && change.Applied {
+		delete(l.failures, id)
+	} else {
+		if l.failures == nil {
+			l.failures = make(map[string]error)
+		}
+		cause := err
+		if cause == nil {
+			// A non-applied response does not establish that this grant ended.
+			cause = errServeReleaseUnconfirmed
+		}
+		l.failures[id] = cause
+	}
+	return change, err
+}
+
+func (l *serveLeases) unsettledReleases() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.failures) == 0 {
+		return nil
+	}
+	var first string
+	for id := range l.failures {
+		if first == "" || id < first {
+			first = id
+		}
+	}
+	return fmt.Errorf("host shutdown unconfirmed: %d grant releases were not confirmed: %w", len(l.failures), l.failures[first])
+}
+
+// joinServeHost starts host cleanup as soon as shutdown is requested and
+// waits for both the close and the background run within the same budget.
+func joinServeHost(ctx context.Context, stop context.CancelFunc, runDone <-chan struct{}, closeHost func() error) error {
+	stop()
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- closeHost() }()
+	var closeErr error
+	for runDone != nil || closeDone != nil {
+		select {
+		case <-runDone:
+			runDone = nil
+		case closeErr = <-closeDone:
+			closeDone = nil
+		case <-ctx.Done():
+			return errors.Join(closeErr, fmt.Errorf("host shutdown unconfirmed: %w", ctx.Err()))
+		}
+	}
+	return closeErr
+}
+
 // videoInputLimit bounds one first frame the runtime stages in the
 // provider's content store.
 const videoInputLimit = 20 << 20
@@ -270,6 +355,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	videoTimeLimit := fs.Duration("video-time-limit", torch.DefaultVideoTimeLimit, "")
 	imageTimeLimit := fs.Duration("image-time-limit", torch.DefaultImageTimeLimit, "")
 	memory := fs.Uint64("memory-limit", 0, "")
+	modelStore := fs.String("model-store", modelplace.DefaultModelStore(getenv), "")
 	stateDir := fs.String("state", "", "")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -336,7 +422,20 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	if err != nil {
 		return fail(2, "%v", err)
 	}
-	state, err := stateFolder(*stateDir)
+	leaseEndpoint := *resourceEndpoint
+	if leaseEndpoint == "" {
+		// If the serving runtime did not name its endpoint, resolve the
+		// installed runtime for this account before preparing provider state.
+		leaseEndpoint, err = bootstrap.InstalledEndpoint("resource-table-v1")
+		if err != nil {
+			return fail(1, "resource endpoint: %v", err)
+		}
+	}
+	report := func(err error) {
+		//unchecked: callback has no return path; a failed diagnostic cannot turn a failed load into success
+		fmt.Fprintf(stderr, "pytorchd: %v\n", err)
+	}
+	state, err := providerhost.PrepareStateFolder(*stateDir, statePath, report)
 	if err != nil {
 		return fail(2, "%v", err)
 	}
@@ -347,18 +446,12 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	if *python == "" {
 		*python = component.Python()
 	}
-	leaseEndpoint := *resourceEndpoint
-	if leaseEndpoint == "" {
-		leaseEndpoint = resource.DefaultEndpoint()
-	}
-	report := func(err error) {
-		//unchecked: callback has no return path; a failed diagnostic cannot turn a failed load into success
-		fmt.Fprintf(stderr, "pytorchd: %v\n", err)
-	}
 	handler, closeDiagnostics := resolvedDiagnostics("pytorchd")
 	defer closeDiagnostics()
 	logger := slog.New(handler)
-	leases := resource.New(leaseEndpoint)
+	removeEngineLogs(state, logger)
+	leases := resource.NewWithTransport(listen.FrameClient{Endpoint: leaseEndpoint})
+	hostLeases := &serveLeases{serveLeaseService: leases}
 	gpu, err := newGPUGuard(state, leases, stderr, report, logger)
 	if err != nil {
 		return fail(1, "%v", err)
@@ -373,6 +466,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		return fail(1, "%v", err)
 	}
 	lentMemory := modelMemory(filepath.Join(state, "torch", "spans"), *resourceName, leases, logger)
+	packages := modelPackages(*modelStore, logger)
 	modelArchive := downloadArchive(lentMemory, logger)
 	engine := func(set torch.TorchModelSet, options map[string]string, limit uint64) *torch.TorchEngine {
 		if memoryGiven {
@@ -382,11 +476,11 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		}
 		return &torch.TorchEngine{Python: *python, Source: *sourceDir, Set: set, Options: options,
 			Places: torch.TorchModelPlaces(state, set), ModelRecord: torch.TorchModelRecord(state, set),
-			State: filepath.Join(state, "torch"), Ready: *ready, Log: filepath.Join(state, "logs", "torch.log"), MemoryLimit: limit,
-			Sandbox: sandboxManifest(component), Memory: lentMemory,
+			State: filepath.Join(state, "torch"), Ready: *ready, Logger: logger, MemoryLimit: limit,
+			Sandbox: sandboxManifest(component), Memory: lentMemory, Packages: packages,
 			Archive: modelArchive}
 	}
-	options := torch.Options{Leases: leases, GPU: gpu, Resource: *resourceName, Idle: *idle, Wait: *wait,
+	options := torch.Options{Leases: hostLeases, GPU: gpu, Resource: *resourceName, Idle: *idle, Wait: *wait,
 		OnError: report, OnEngineExit: engineproc.Report(logger, stderr, "pytorchd")}
 	var imagePlace *torch.TorchSetPlace
 	if *imageModel != "" {
@@ -424,7 +518,12 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		content.Component.Close()
 		return fail(2, "%v", err)
 	}
-	defer h.Close()
+	shutdownOwned := false
+	defer func() {
+		if !shutdownOwned {
+			h.Close()
+		}
+	}()
 	providerConfig := torch.ProviderConfig(h, report)
 	if options.Image != nil {
 		// image@1 results are the caller's: the provider publishes each
@@ -443,7 +542,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		return fail(1, "%v", err)
 	}
 	defer provider.Close()
-	served, err := torch.Listen(address, provider, programs...)
+	served, err := torch.Listen(provider, programs...)
 	if err != nil {
 		return fail(1, "%v", err)
 	}
@@ -480,12 +579,23 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	//unchecked: CLI output; the process exit code, not a returned error, already reports the outcome
 	fmt.Fprintf(stdout, "pytorchd serving %s on %s; the engine starts on demand\n", strings.Join(sets, ", "), address)
 	err = served.Serve(ctx)
-	stop()
-	h.Close()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-	}
+	shutdownOwned = true
+	shutdown, endShutdown := context.WithTimeout(context.Background(), engineproc.StopWithin)
+	defer endShutdown()
+	err = errors.Join(err, joinServeHost(shutdown, stop, done, func() error {
+		h.Close()
+		names := append([]string(nil), imageModels...)
+		if *videoModel != "" {
+			names = append(names, *videoModel)
+		}
+		for _, name := range names {
+			if h.Lease(name) != "" {
+				return fmt.Errorf("host shutdown unconfirmed: lease for %s is still held", name)
+			}
+		}
+		return nil
+	}))
+	err = errors.Join(err, hostLeases.unsettledReleases())
 	if err != nil {
 		return fail(1, "%v", err)
 	}
@@ -591,10 +701,9 @@ func sandboxManifest(c torch.Component) string {
 	return ""
 }
 
-// runSetup installs, updates or removes the PyTorch engine (TODO D5a).
 var componentInputRoster = torch.ComponentInputs // read-only command seam
-var componentRemoval = torch.RemoveComponent     // ordinary removal dispatch fixture
 
+// runSetup lists inputs or installs the PyTorch engine.
 func runSetup(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || wantsHelp(args) || args[0] == "help" {
 		if _, err := io.WriteString(stdout, usage); err != nil {
@@ -607,13 +716,13 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 	//unchecked: usage text on a help/error path; a failed write to stderr has nothing further to report
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	rootDir := fs.String("root", "", "")
-	expectedRootKey := fs.String("expected-root-key", "", "")
+	fs.String("expected-root-key", "", "")
 	pythonHome := fs.String("python-home", "", "")
 	var wheels repeated
 	fs.Var(&wheels, "wheels", "")
 	stateDir := fs.String("state", "", "")
 	sourceDir := fs.String("source", "", "")
-	noCompile := fs.Bool("no-compile", false, "")
+	fs.Bool("no-compile", false, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -644,6 +753,16 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if args[0] == "remove" {
+		//unchecked: CLI output; the exit code reports the refusal
+		fmt.Fprintln(stderr, "PyTorch can't be removed in this version. Nothing was changed.")
+		return 1
+	}
+	if args[0] == "install" {
+		if err := setupInstallRefuseElevated(); err != nil {
+			return fail(1, "run installation as the account that will use PyTorch: %v", err)
+		}
+	}
 	component, err := componentAt(*rootDir)
 	if err != nil {
 		return fail(2, "%v", err)
@@ -658,31 +777,30 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		if *pythonHome == "" || len(wheels) == 0 {
 			return fail(2, "pass --python-home DIR, python.org's CPython 3.12.10 x64 folder, and --wheels DIR for the lean lock's wheels")
 		}
-		state, err := stateFolder(*stateDir)
+		state, err := statePath(*stateDir)
 		if err != nil {
 			return fail(2, "%v", err)
 		}
-		err = torch.InstallComponent(context.Background(), torch.ComponentInstall{Component: component, PythonHome: *pythonHome,
-			Wheels: wheels, State: filepath.Join(state, "torch"), Source: *sourceDir, Compile: !*noCompile, Out: stdout})
+		ctx := context.Background()
+		if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+			return fail(1, "no reviewed PyTorch stack is pinned for %s/%s", runtime.GOOS, runtime.GOARCH)
+		}
+		options := torch.ComponentInstall{Component: component, PythonHome: *pythonHome,
+			Wheels: wheels, State: filepath.Join(state, "torch"), Source: *sourceDir, Out: stdout}
+		release, err := admitSetupInstallFolders(ctx, options)
+		if err != nil {
+			return fail(1, "use this account's OpenAbstractions folders: %v", err)
+		}
+		defer release()
+		err = installSetupComponent(ctx, options)
 		if err != nil {
 			return fail(1, "%v", err)
 		}
 		//unchecked: CLI output; the process exit code, not a returned error, already reports the outcome
 		fmt.Fprintf(stdout, "installed; run pytorchd engine check, then pytorchd models install for each set\n")
 		return 0
-	case "remove":
-		if *pythonHome != "" || len(wheels) > 0 || *stateDir != "" || *sourceDir != "" || *noCompile {
-			return fail(2, "remove takes --root and an optional --expected-root-key")
-		}
-		component.ExpectedRootKey = *expectedRootKey
-		if _, err := componentRemoval(component, stdout); err != nil {
-			return fail(1, "%v", err)
-		}
-		//unchecked: CLI output; the process exit code, not a returned error, already reports the outcome
-		fmt.Fprintf(stdout, "removed %s\n", component.Root)
-		return 0
 	}
-	return fail(2, "setup takes inputs, install or remove")
+	return fail(2, "setup takes inputs or install")
 }
 
 // modelsHostFlags are the `openabstractions models host` flags that declare
@@ -840,14 +958,7 @@ func userHome(getenv func(string) string) string {
 // stateFolder is this provider's private state: dir when it is given, or
 // <account data>/OpenAbstractions/providers/pytorch. It is made when absent.
 func stateFolder(dir string) (string, error) {
-	dir, err := statePath(dir)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return providerhost.PrepareStateFolder(dir, statePath, nil)
 }
 
 // statePath is the state folder stateFolder names, without making it.
@@ -917,6 +1028,26 @@ func modelMemory(spans, card string, leases *resource.Client, logger *slog.Logge
 			}
 		}, nil
 	}}
+}
+
+// modelPackages is OA's model store under dir, the runtime's (INF-MP17),
+// loaded through by this provider: a model file the store holds an admitted
+// package of is filled from it. A store the runtime has not made yet, or
+// one that cannot be opened, loads every file from where it is held, with
+// one log line.
+func modelPackages(dir string, logger *slog.Logger) *modelpack.Loader {
+	if dir == "" {
+		logger.Info("model packages: no model store is named; every model file loads from where it is held")
+		return nil
+	}
+	l, err := modelpack.OpenLoader(dir, modelpack.LoaderOptions{Name: "pytorch", Profile: "pytorch",
+		Missing: errors.New("no NPU decoding kit is installed"),
+		Logf:    func(format string, args ...any) { logger.Info(fmt.Sprintf(format, args...)) }})
+	if err != nil {
+		logger.Info("model packages: every model file loads from where it is held", "error", err)
+		return nil
+	}
+	return l
 }
 
 // downloadArchive is the person's download archive as the store a model

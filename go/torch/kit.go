@@ -2,6 +2,7 @@ package torch
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"github.com/openabstractions/abstraction-provider-kit/go/engineproc"
@@ -22,10 +23,11 @@ type ownedSpec = engineproc.Spec
 
 type engineLog = engineproc.Log
 
-// engineLogBytes bounds each engine log file; one earlier file is kept.
-const engineLogBytes = engineproc.LogBytes
-
-func openEngineLog(path string, max int64) (*engineLog, error) { return engineproc.OpenLog(path, max) }
+// newEngineLog makes one engine start's lines records of this provider on
+// logger, the line under output.private (KIT-P2).
+func newEngineLog(logger *slog.Logger, program string) *engineLog {
+	return engineproc.NewLog(logger, program)
+}
 
 const (
 	stopWithin        = engineproc.StopWithin
@@ -64,10 +66,6 @@ type (
 )
 
 func lowerHex(s string, n int) bool { return modelplace.LowerHex(s, n) }
-
-func formatOwners(o trustedpath.Owners) string { return modelplace.FormatOwners(o) }
-
-func parseOwners(s string) (trustedpath.Owners, bool) { return modelplace.ParseOwners(s) }
 
 func validFiles(set string, files []VideoModelFile) error { return modelplace.ValidFiles(set, files) }
 
@@ -117,14 +115,11 @@ const (
 
 // Video reasons an Admission or an Observe carries.
 const (
-	videoQueueFull     = videoops.ReasonQueueFull
-	videoTableFull     = videoops.ReasonTableFull
 	videoEngineFailed  = videoops.ReasonEngineFailed
 	videoEngineResult  = videoops.ReasonEngineResult
 	videoEngineTimeout = videoops.ReasonEngineTimeout
 	videoEngineLost    = videoops.ReasonEngineLost
 	videoEngineRefused = videoops.ReasonEngineRefused
-	videoFrameRequired = videoops.ReasonFrameRequired
 )
 
 func reasonOf(err error) string { return videoops.ReasonOf(err) }

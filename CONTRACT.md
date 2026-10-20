@@ -10,8 +10,6 @@ video operation table and the placed model files are the provider kit's
 (`abstraction-provider-kit`,
 KIT-P1..P6, KIT-V1..V6, KIT-M1..M4); the lease and the GPU fault handling are
 the resource kit's (abstraction-resource RES-L1..RES-L4, RES-G1..RES-G7).
-These rules moved here from the model host with the engine (its HISTORY.md,
-2026-10-02); the model host keeps wrapping engines the machine has.
 
 Binds: none (records only)
 
@@ -24,10 +22,7 @@ Binds: none (records only)
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this
-document are to be interpreted as described in BCP 14 [RFC2119] [RFC8174]
-when, and only when, they appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 The rule ids below, such as `PYTORCH-T1`, are what tests and refusals cite.
 A retired id is never reused; [HISTORY.md](HISTORY.md) keeps it with the
@@ -177,14 +172,14 @@ bytes, and a failure is one code of `load`, `files`, `source`, `config`,
 `oom`, `device`, `input` or `error`. An `error` over one model file may
 also carry `check`, one of `receiver`, `uri`, `need`, `open`, `pin`, `path`
 or `name`, and `file`, that file's pinned name. The provider's log line
-names the file, its role, the check, the stage and the engine log's path,
-and the caller reads `engine:files:<role>:<check>`. The engine loads the
+names the file, its role, the check and the stage, and says the engine's
+reason is in the provider's log, and the caller reads `engine:files:<role>:<check>`. The engine loads the
 model bytes receiver before the set's own load, which reads its tokenizer
 files through it before torch is imported. The first message outside this list
 stops the engine. The engine points its
 own fd 0 at the null device and fd 1 at stderr, so no library writes into
-the protocol. stderr is the engine's log, `<state>/logs/torch.log`, at most
-8 MiB with one earlier file, never forwarded to a caller. inference INF-EL2's
+the protocol. Each line of its stderr is a record of the provider, the line
+under `output.private` (provider kit KIT-P2), never forwarded to a caller. inference INF-EL2's
 socket check runs at readiness and every 30 seconds: an engine tree holding
 any TCP or bound UDP socket is stopped with reason `engine:network-socket`.
 
@@ -205,8 +200,11 @@ row's engine-side fixes reach the engine in its load, which applies each:
 MIOpen convolution off (`torch.backends.cudnn.enabled=False`) and
 Hummingbird-XT's `seq_len` from the clip, never 27,280. A row fix the
 engine does not apply refuses every launch with reason `engine:none`.
-Before the lease and again at every launch, the provider kit's GPU library
-path gate (inference CONTRACT.md INF-EL3) reads the venv's hipBLASLt and
+Before the lease and again at every launch, the stack's declared target
+family (gfx1151) is compared with this computer's graphics families
+(provider kit `gpufamily`); a computer without it fails the video with reason
+`engine:gpu-family` and one sentence naming the family, before any lease.
+Then the provider kit's GPU library path gate (inference CONTRACT.md INF-EL3) reads the venv's hipBLASLt and
 rocBLAS `library\gfx1151` folders; a venv too deep for their kernel paths
 with Windows long paths off runs through verified 8.3 names in
 `HIPBLASLT_TENSILE_LIBPATH` and `ROCBLAS_TENSILE_LIBPATH`, or fails the video
@@ -214,14 +212,10 @@ with reason `engine:gpu-path` before any lease.
 
 **[PYTORCH-T5] The engine is resident under its measured lease.** The
 first video loads the engine as one serialized step of its holder (PYTORCH-D2):
-`Acquire` for the set's measured device memory, 31.0 GiB for
-`hummingbird-xt-i2v` (the 512×512×81 peak of 31.51 GB reserved with AMD's
-F32 decode in the diagnostic rerun of 2026-10-02,
-`feedback/gpu-runs-2026-10-02.md` item 22, with about 5 percent above it)
-and 18.5 GiB for
-`flux2-klein-4b` (the 512×512 peak of 18.83 GB reserved in the live
-walkthrough of 2026-10-02, `research/live-runs/2026-10-02-walkthrough.md`
-D9, with about 5 percent above it), then
+`Acquire` for the set's measured device memory with about 5 percent above
+it, 31.0 GiB for `hummingbird-xt-i2v` (F32 decode,
+`feedback/gpu-runs-2026-10-02.md` item 22) and 18.5 GiB for
+`flux2-klein-4b` (`research/live-runs/2026-10-02-walkthrough.md` D9), then
 the engine. It is ready when it sends `ready` within `--ready`. It
 stays loaded between videos and leaves on the idle time, a yield, an unload
 or its exit, each releasing the lease. The holder admits it beside chat
@@ -297,8 +291,7 @@ joins the running process with `load` and holds a second lease, bound to
 no process (one child binds to one lease, RES-L2), of the two sets'
 measured lease together less the first set's own: for `flux2-klein-4b`
 beside `hummingbird-xt-i2v`, 40.9 GiB with the BF16 decode and 44.4 GiB
-with the F32 decode (research/live-runs/2026-10-02.md phase 1; run E of
-2026-10-01 reserved 40.5 GiB), so the image set joining the video set
+with the F32 decode (research/live-runs/2026-10-02.md phase 1), so the image set joining the video set
 holds 9.9 or 13.4 GiB, and the video set joining the image set 23.4 or
 26.9 GiB. Two sets never measured together each hold
 their own lease: `z-image-turbo` beside either FLUX.2 [klein] set holds
@@ -418,7 +411,28 @@ against the pin before the section is lent, and writes no local copy; no
 engine reads the archive's file. Bytes that differ are refused before any
 engine maps them, the archive's own rule sets them aside, and the load
 fails until the file is placed or downloaded again. A file in neither place
-refuses as before. The engine and
+refuses as before. Where sections are lent, a file whose admitted package
+OA's model store holds (`--model-store`, by default the runtime's
+`models/` folder; provider kit INF-MP17) is filled from the package with
+no hash on the way and lent at once, and a file missing where it was
+placed is served from its package before the archive is asked. The
+section's proof runs after the loan at idle priority and reports a proven
+fill to the store's catalogue; a proof that finds other bytes stops the
+engine, whose next load fills that file from where it is held. A package
+that does not load is logged, and the file is lent from where it is held.
+Where sections are off, each file a load holds and proves where it lies is
+recorded in the store's catalogue as read by path, so its plain file stays
+(INF-MP16). A file missing where it was placed after OA's catalogue removed
+it is decoded again from its admitted package into its plain file there
+(`RestorePlain`, INF-MP16, "A plain file that left") when sections are
+off, and when the memory count refuses its package's section. Without
+sections the file is then held and proved where it lies; under a refused
+section the restore's own handle, which refuses other writers, is lent,
+and the restore stops when the engine exits. Either file is recorded as
+read by path. A
+package a proof found damaged is never decoded into a plain file: the file
+comes from the archive, and with no archive copy the load fails and the log
+tells the person to download the model again. The engine and
 every descendant have no network capabilities. Holder Stop completes only after post-exit model/engine holds,
 the sandbox launch lock and the log have finished cleanup. A completed close
 error is reported through the provider's error callback and still lets the
@@ -448,7 +462,7 @@ fault is one OA logging record from `pytorchd` with its Panel line (RES-G6).
 ## Engine exits
 
 Every engine exit is recorded as the provider kit records it (KIT-P3), from
-`pytorchd`, prefixed `pytorch:` in the engine's log. The engine script enables `faulthandler` on its log before any extension module
+`pytorchd`, after the engine's last output record. The engine script enables `faulthandler` on its stderr before any extension module
 is imported, so a native fault prints every thread's Python stack. It logs
 one line per load stage, one when a set unloads, one when a job starts, and
 one per phase of every set: for video the text encode and the first
@@ -465,11 +479,10 @@ such a trace without an exit record is no crash.
 
 | Call | Outcome | Reason | Meaning |
 | --- | --- | --- | --- |
-| `image@1` | the OA PyTorch engine (`--image-model`) | `flux2-klein-4b`, FLUX.2 [klein] 4B | T1..T5, T8, T10, T11 |
 | `video@1` `Start` | `unavailable` | `gpu:known-bad` | On the PyTorch engine, the clip's token count reaches the value the dispatch row records as hanging the GPU (PYTORCH-T8). |
-| `video@1` `Observe` | `failed` | `engine:none`, `engine:gpu-path`, `engine:unavailable`, `engine:files:<role>:<check>`, `engine:network-socket`, `engine:sandbox`, `lease:*` | On the PyTorch engine: the interpreter, script, source or a placed file is not the pin, the venv is too deep for its GPU kernel paths, the sandbox is absent or changed, the engine failed its load, over one model file and check (`engine:files:*`, PYTORCH-T3), or held a socket, or the lease was refused (PYTORCH-T1..T5, T12). |
+| `video@1` `Observe` | `failed` | `engine:none`, `engine:gpu-family`, `engine:gpu-path`, `engine:unavailable`, `engine:files:<role>:<check>`, `engine:network-socket`, `engine:sandbox`, `lease:*` | On the PyTorch engine: the interpreter, script, source or a placed file is not the pin, this computer's graphics lack the stack's target family, the venv is too deep for its GPU kernel paths, the sandbox is absent or changed, the engine failed its load, over one model file and check (`engine:files:*`, PYTORCH-T3), or held a socket, or the lease was refused (PYTORCH-T1..T5, T12). |
 | `image@1` | `unsupported_feature` | `model:<name>`, `mode:edit`, `count`, `size:<WxH>[,<WxH>...]`, `extension:<key>`, `prompt` | The PyTorch image set makes one image from a prompt at a measured size, and a size refusal lists the measured sizes; the prompt is empty or beyond the sd path's bound (PYTORCH-T11). |
-| `image@1` | `unavailable` | `engine:none`, `engine:gpu-path`, `engine:unavailable`, `engine:files:<role>:<check>`, `engine:network-socket`, `engine:sandbox`, `lease:*` | As for a PyTorch video, or the set failed to join the running engine (PYTORCH-T10..T12). |
+| `image@1` | `unavailable` | `engine:none`, `engine:gpu-family`, `engine:gpu-path`, `engine:unavailable`, `engine:files:<role>:<check>`, `engine:network-socket`, `engine:sandbox`, `lease:*` | As for a PyTorch video, or the set failed to join the running engine (PYTORCH-T10..T12). |
 | `image@1` | `unavailable` | `engine:refused`, `engine:failed`, `engine:result`, `engine:timeout`, `engine:lost` | The engine refused the request, failed, sent a result that differs from it, ran past `--image-time-limit`, or stopped answering (PYTORCH-T11). |
 | `image@1` | `unavailable` | `gpu:quarantined`, `gpu:known-bad`, `gpu:reset` | The image is paused after a reset it caused, its shape is recorded as hanging the GPU, or the engine was lost in a reset (PYTORCH-T11, G1). |
 
@@ -482,4 +495,4 @@ Every Windows launch requires the ready sandbox. The contained interpreter
 and its descendants have no network capability; the model files remain
 outside its path grants and reach the actual Python receiver as read-only
 handles, after the receiver's hello and process membership check. The
-installer feature and coordinated live GPU run remain before shipping.
+coordinated live GPU run remains before shipping.

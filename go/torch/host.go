@@ -430,7 +430,9 @@ var (
 
 // ownedProcess is the engine's process as the holder owns it (KIT-P5): its
 // readiness, then the rule that a pipe engine holds no network socket at
-// all, at readiness and every watch while it runs (inference INF-EL2).
+// all (inference INF-EL2): one diagnostic for the engine its sandbox denies
+// the network, and for an engine without one a check at readiness and every
+// watch while it runs (KIT-P7).
 type ownedProcess struct {
 	name    string
 	process *Process
@@ -444,10 +446,14 @@ func (o *ownedProcess) kit() *engineproc.Owned {
 		Sockets: func() error {
 			return enginelaunch.CheckEngineSockets(ownerSockets, ownerAllSockets, p.contains, 0)
 		},
-		SocketWord: EngineNetworkSocket, Watch: h.watch,
+		SocketWord: EngineNetworkSocket, Watch: h.watch, Sampled: uncontainedReason,
 		Resident: func() bool { return h.resources.PID(o.name) == p.PID() }, Report: h.options.OnError,
 		AfterFailedCheck: h.afterFailedCheck}
 }
+
+// uncontainedReason is why an engine runs without its sandbox: a platform
+// other than Windows, where this provider pins no stack (needsSandbox).
+const uncontainedReason = "no engine sandbox outside Windows, where the PyTorch stack is not pinned"
 
 func (o *ownedProcess) PID() int                        { return o.process.PID() }
 func (o *ownedProcess) Ready(ctx context.Context) error { return o.kit().Ready(ctx) }

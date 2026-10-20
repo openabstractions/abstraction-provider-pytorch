@@ -2,8 +2,6 @@ package torch
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -58,11 +56,16 @@ type gpuRig struct {
 	slept   int
 }
 
+// newGPURig is a rig whose fault window and grace last as long as the test
+// may wait: on a loaded machine an engine's exit, its device-lost line and
+// the request's classification can lie seconds apart. A test reads the
+// fault's record through nextFault, which closes the window.
 func newGPURig(t *testing.T) *gpuRig {
 	t.Helper()
+	within := time.Until(testWaitEnd(t))
 	r := &gpuRig{source: gpuEvents{events: make(chan gpufault.Event)}, faults: make(chan gpufault.Fault, 4), probeOK: true}
 	guard, err := gpufault.New(gpufault.Options{
-		Records: r.source, Settle: 100 * time.Millisecond, Window: 2 * time.Second,
+		Records: r.source, Settle: 100 * time.Millisecond, Window: within, Grace: within,
 		Probe: func(context.Context) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -93,21 +96,52 @@ func (r *gpuRig) setProbe(ok bool) { r.mu.Lock(); r.probeOK = ok; r.mu.Unlock() 
 
 func (r *gpuRig) wake() (int, int) { r.mu.Lock(); defer r.mu.Unlock(); return r.woken, r.slept }
 
-// nextGPUFault is the next closed fault, or a failed test after 15 s.
-func nextGPUFault(t *testing.T, faults <-chan gpufault.Fault) gpufault.Fault {
+// nextFault closes the open fault's window and returns its record. A test
+// calls it once the request it watches has failed: the request joined the
+// record before it failed.
+func (r *gpuRig) nextFault(t *testing.T) gpufault.Fault {
 	t.Helper()
+	r.guard.Flush()
 	select {
-	case f := <-faults:
+	case f := <-r.faults:
 		return f
-	case <-time.After(15 * time.Second):
+	case <-time.After(time.Until(testWaitEnd(t))):
 		t.Fatal("no fault was recorded")
 		return gpufault.Fault{}
 	}
 }
 
+// releaseAfterClassifying holds every lease release until the guard has
+// quarantined the request, as a busy resource service answers late. A
+// request classified only after its engine's cleanup never reaches the
+// quarantine, and the test fails at its own deadline (RES-G2).
+func (r *gpuRig) releaseAfterClassifying(t *testing.T, leases *fakeLeases) {
+	leases.beforeRelease = func() {
+		end := testWaitEnd(t)
+		for len(r.guard.Quarantined()) == 0 {
+			if time.Now().After(end) {
+				t.Error("the lease was released before the request was classified")
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
+// testWaitEnd is when a wait on the engine gives up. Host load sets how long
+// an engine takes to start or stop; the wait ends a twentieth before the
+// test's own deadline, so the failure still names what it waited on.
+func testWaitEnd(t *testing.T) time.Time {
+	t.Helper()
+	if end, ok := t.Deadline(); ok {
+		return time.Now().Add(time.Until(end) * 19 / 20)
+	}
+	return time.Now().Add(10 * time.Minute) // go test -timeout=0
+}
+
 func waitUntil(t *testing.T, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := testWaitEnd(t)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition not reached")
@@ -253,7 +287,7 @@ var testCaller = inference.Subject{Account: "S-1-5-21-test", Program: `C:\OA\ope
 // awaitVideo observes op until its status is one of want.
 func awaitVideo(t *testing.T, h *Host, op string, want ...wire.VideoState) wire.VideoObservation {
 	t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := testWaitEnd(t)
 	for {
 		observed := h.VideoServer().Observe(context.Background(), testCaller, op)
 		if slices.Contains(want, observed.Status) {
@@ -273,11 +307,6 @@ func startVideo(t *testing.T, h *Host, request wire.VideoRequest) string {
 		t.Fatalf("admission %+v", admission)
 	}
 	return admission.Operation
-}
-
-func readFile(dir, name string) string {
-	raw, _ := os.ReadFile(filepath.Join(dir, name))
-	return string(raw)
 }
 
 // awaitUnloaded waits for the video engine to stop and returns whether it

@@ -1,6 +1,7 @@
 package torch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -118,11 +119,14 @@ func (e TorchEngine) prepareSandbox(finals []string, site string) (*sandbox.Laun
 // a sealed memory section OA filled from the held file and proved, with its
 // lease (KIT-MB1), when the engine has ModelMemory; otherwise, or when the
 // fill cannot be made, a read-only handle to the held file.
-func (t *torchProcess) lendModel(f VideoModelFile, final string) (string, error) {
+func (t *torchProcess) lendModel(ctx context.Context, f VideoModelFile, final string) (string, error) {
 	if m := t.engine.Memory; m != nil {
-		uri, err := m.lend(t, f, final)
+		uri, err := m.lend(ctx, t, f, final)
 		if err == nil {
 			return uri, nil
+		}
+		if sectionLoadInterrupted(err) {
+			return "", err
 		}
 		log.Printf("pytorch: %s is lent as its file: OA's memory section for it was not made: %v", f.Name, err)
 	}
@@ -153,8 +157,9 @@ func (t *torchProcess) lend(final string) (uintptr, error) {
 // modelFiles is each model file of sp as the engine receives it: its
 // pinned name, size and SHA-256, and, in the sandbox, an fd: URI naming a
 // read-only handle lent to the engine (VISION 2026-10-01, "model bytes");
-// outside it, the held file's final path.
-func (t *torchProcess) modelFiles(sp TorchSetPlace, held *heldModels) (map[string]any, error) {
+// outside it, the held file's final path. ctx is the loading caller's
+// context, which bounds each fill.
+func (t *torchProcess) modelFiles(ctx context.Context, sp TorchSetPlace, held *heldModels) (map[string]any, error) {
 	finals := held.Paths()
 	if len(finals) != len(sp.Set.Files) {
 		return nil, errors.New("the held files do not match the proof")
@@ -166,11 +171,11 @@ func (t *torchProcess) modelFiles(sp TorchSetPlace, held *heldModels) (map[strin
 			// Lent on demand: the engine asks when its load reaches the
 			// file, so one component's section is held at a time (KIT-MB4).
 			entry["lend"], entry["role"] = "memory", f.Role
-			t.await(sp.Set.Name, f, finals[i], held.refs[i])
-		} else if held.archived(i) {
-			return nil, fmt.Errorf("%s is in the archive, which reaches only a sandboxed engine through a section", f.Name)
+			t.await(ctx, sp.Set.Name, f, finals[i], held.refs[i], held.placedAt(i))
+		} else if held.archived(i) || held.fromPackage(i) {
+			return nil, fmt.Errorf("%s is in the archive or a package, which reach only a sandboxed engine through a section", f.Name)
 		} else if t.contained {
-			uri, err := t.lendModel(f, finals[i])
+			uri, err := t.lendModel(ctx, f, finals[i])
 			if err != nil {
 				return nil, fmt.Errorf("lend %s to the engine: %w", f.Name, err)
 			}

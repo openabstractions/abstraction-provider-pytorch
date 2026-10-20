@@ -299,8 +299,6 @@ class _DenyFinder(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, _DenyFinder())
 
 PROTOCOL = 3
-# How long a load waits for the provider to fill and lend one model file.
-NEED_SECONDS = 900
 MAX_HEADER = 64 << 10
 MAX_PROMPT = 2048
 MAX_FRAME_BYTES = 4096 * 4096 * 3
@@ -568,15 +566,14 @@ class Session:
     def need(self, role):
         """One model file's URI from the provider, asked when the load of
         the set reaches it: the provider fills its section now and answers
-        lent; an answer without a URI fails the load."""
+        lent; an answer without a URI fails the load. The provider answers
+        every need, by its own loading caller's deadline at the latest, and
+        a provider that has gone closes the wire, which ends this engine."""
         set_name = self.loading
         if not isinstance(role, str) or set_name is None:
             raise EngineFailure("files", None, "need")
         self.wire.send({"type": "need", "set": set_name, "role": role})
-        try:
-            answer = self.lent.get(timeout=NEED_SECONDS)
-        except queue.Empty:
-            raise EngineFailure("files", None, "need") from None
+        answer = self.lent.get()
         uri = answer.get("uri")
         if answer.get("set") != set_name or answer.get("role") != role or not isinstance(uri, str) or not uri:
             raise EngineFailure("files", None, "need")

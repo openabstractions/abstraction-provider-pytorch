@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,11 +34,10 @@ const torchImageModel = "flux2-klein-4b"
 // Test leases: the video set's own (the fixture's 3 GiB), the image set's
 // own, and the two together beside each other.
 const (
-	testImageLease    = 2 << 30
-	testTogetherBF16  = 4 << 30
-	testTogetherF32   = 5 << 30
-	testImageSide     = 64
-	testImageMaxBytes = testImageSide * testImageSide * 3
+	testImageLease   = 2 << 30
+	testTogetherBF16 = 4 << 30
+	testTogetherF32  = 5 << 30
+	testImageSide    = 64
 )
 
 // imageSet is a FLUX.2 [klein] set of small files placed for f: the real
@@ -116,11 +116,13 @@ func imageRequest(prompt string) wire.ImageRequest {
 type progressLog struct {
 	mu       sync.Mutex
 	percents []int64
+	messages []string
 }
 
-func (p *progressLog) add(percent int64, _ string) {
+func (p *progressLog) add(percent int64, message string) {
 	p.mu.Lock()
 	p.percents = append(p.percents, percent)
+	p.messages = append(p.messages, message)
 	p.mu.Unlock()
 }
 
@@ -176,6 +178,10 @@ func TestTorchImageMakesAPNGThroughTheEngine(t *testing.T) {
 	if !slices.IsSorted(progress.percents) || len(progress.percents) < 4 || progress.percents[len(progress.percents)-1] != 100 {
 		t.Fatalf("progress %v", progress.percents)
 	}
+	loadAt := slices.Index(progress.messages, "loading model")
+	if loadAt < 0 || loadAt+1 >= len(progress.percents) || progress.percents[loadAt] != 0 || progress.percents[loadAt+1] <= 0 {
+		t.Fatalf("expected unmeasured model loading followed by measured generation: %v %v", progress.messages, progress.percents)
+	}
 	records := f.records(t)
 	if len(records) != 2 || records[0]["event"] != "load" || records[1]["event"] != "generate" || records[0]["set"] != torchImageModel {
 		t.Fatalf("records %v", records)
@@ -213,6 +219,7 @@ func TestTorchImageMakesAPNGThroughTheEngine(t *testing.T) {
 	if log := f.log(); strings.Contains(log, "lighthouse") {
 		t.Fatalf("the prompt reached the engine log:\n%s", log)
 	}
+	f.privateOnly(t, "lighthouse")
 }
 
 // PYTORCH-T11: what the engine does not do is refused before any lease
@@ -411,7 +418,9 @@ func TestTorchFirstSetStaysWhileTheJoinedSetWorks(t *testing.T) {
 		t.Fatal("the process's own set is idle while the joined set works")
 	}
 	answer, reason := h.yield(res.YieldRequest{Resource: DefaultResource, Lease: imageLease, Amount: testImageLease})
-	if answer != res.YieldAnswerRefused || !strings.Contains(reason, "active") {
+	// busy:request is the holder's reason word for a component a request
+	// still uses (resource CONTRACT.md RES-L3).
+	if answer != res.YieldAnswerRefused || reason != "busy:request" {
 		t.Fatalf("yield %s %q", answer, reason)
 	}
 	if o := awaitVideo(t, h, op, wire.VideoStateCompleted, wire.VideoStateFailed); o.Status != wire.VideoStateCompleted {
@@ -785,7 +794,7 @@ func TestTorchImageDeviceLostIsAReset(t *testing.T) {
 	if reply.outcome != wire.ReplyOutcomeUnavailable || reply.reason != gpufault.WordReset {
 		t.Fatalf("reply %+v; log %s", reply, f.log())
 	}
-	fault := nextGPUFault(t, r.faults)
+	fault := r.nextFault(t)
 	if len(fault.Quarantined) != 1 || !strings.Contains(fault.Quarantined[0].Fingerprint.Model, "set=torch:"+torchImageModel) {
 		t.Fatalf("fault %+v", fault)
 	}
@@ -795,6 +804,36 @@ func TestTorchImageDeviceLostIsAReset(t *testing.T) {
 	}
 	if after, _, _ := leases.counts(); after != acquires {
 		t.Fatal("a quarantined image asked for a lease")
+	}
+}
+
+// PYTORCH-T8, T11 with RES-G2: an image whose engine lost its device reads
+// gpu:reset and joins the fault's record while the engine's cleanup waits.
+// The stand-in lease service holds the release until the guard quarantined
+// the request, as a busy resource service may answer late; the image is
+// classified at the loss, before that cleanup. Repeated real exits exercise
+// the ordering of the engine's exit, its device-lost line and the image's
+// own stop.
+func TestTorchImageDeviceLostWithSlowCleanupIsAReset(t *testing.T) {
+	engineRuns(t)
+	for trial := range 5 {
+		t.Run(strconv.Itoa(trial), func(t *testing.T) {
+			f := newTorchFixture(t, "--image-mode=device-lost")
+			r := newGPURig(t)
+			leases := newFakeLeases()
+			r.releaseAfterClassifying(t, leases)
+			h := f.imageHost(t, leases, func(o *Options) { o.GPU = r.guard })
+			reply, _ := runImage(t, h, context.Background(), imageRequest("a lighthouse"))
+			if reply.outcome != wire.ReplyOutcomeUnavailable || reply.reason != gpufault.WordReset {
+				t.Fatalf("reply %+v; log %s", reply, f.log())
+			}
+			fault := r.nextFault(t)
+			if fault.Source != "oa-torch-engine: hipErrorLaunchFailure" || len(fault.Quarantined) != 1 ||
+				!strings.Contains(fault.Quarantined[0].Fingerprint.Model, "set=torch:"+torchImageModel) {
+				t.Fatalf("fault %+v", fault)
+			}
+			waitUntil(t, func() bool { _, released, _ := leases.counts(); return len(released) == 1 })
+		})
 	}
 }
 

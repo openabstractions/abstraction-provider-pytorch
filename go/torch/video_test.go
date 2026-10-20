@@ -11,16 +11,19 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-facade/go/supervision"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +31,7 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	logging "github.com/openabstractions/abstraction-logging/go"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
 	"github.com/openabstractions/abstraction-provider-pytorch/go/internal/personfolders"
@@ -75,8 +79,8 @@ var torchVenvDir string
 // TestMain runs the tests with the person's per-user folders inside a
 // temporary folder (personfolders.Enter), removed after the test component.
 func TestMain(m *testing.M) {
-	if plantedInterpreter() {
-		os.Exit(0)
+	if code, planted := plantedInterpreter(); planted {
+		os.Exit(code)
 	}
 	person, err := personfolders.Enter()
 	if err != nil {
@@ -177,6 +181,8 @@ const torchTestModel = "hummingbird-xt-i2v"
 type torchFixture struct {
 	dir    string
 	engine TorchEngine
+	// output keeps the provider's records, each engine line among them.
+	output *engineRecords
 	store  *storage.ContentStore
 	record string
 	// downloads is where the set's model files lie: outside every grant of
@@ -258,12 +264,14 @@ func newTorchFixture(t *testing.T, args ...string) *torchFixture {
 		t.Fatal(err)
 	}
 	record := filepath.Join(root, "record.jsonl")
-	return &torchFixture{dir: root, store: store, record: record, downloads: modelRoot, engine: TorchEngine{
+	output := &engineRecords{}
+	return &torchFixture{dir: root, store: store, record: record, downloads: modelRoot, output: output, engine: TorchEngine{
 		Python: python, Source: source, Set: set, Places: TorchModelPlaces(state, set), ModelRecord: TorchModelRecord(state, set),
 		State: filepath.Join(state, "torch"), Files: programfiles.NewVerifier(programfiles.Options{ACL: openACL{}}),
-		Ready: 30 * time.Second, Log: filepath.Join(state, "logs", "torch.log"), Sandbox: manifest,
+		Ready: time.Until(testWaitEnd(t)), Logger: slog.New(logging.NewHandler(output, &logging.Options{Program: "pytorchd"})), Sandbox: manifest,
 		runtime: testTorchRuntime(t, python), script: fake,
-		fixture: append([]string{"--real=" + realScript, "--record=" + record}, args...),
+		gpuFamilies: func() ([]string, error) { return []string{"gfx-test"}, nil },
+		fixture:     append([]string{"--real=" + realScript, "--record=" + record}, args...),
 	}}
 }
 
@@ -352,7 +360,37 @@ func (f *torchFixture) records(t *testing.T) []map[string]any {
 	return out
 }
 
-func (f *torchFixture) log() string { return readFile(filepath.Dir(f.engine.Log), "torch.log") }
+// engineRecords keeps a provider's records as the logging package's slog
+// handler writes them.
+type engineRecords struct {
+	mu      sync.Mutex
+	records []logwire.Record
+}
+
+func (s *engineRecords) Write(r logwire.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, r)
+	return nil
+}
+
+func (s *engineRecords) snapshot() []logwire.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]logwire.Record(nil), s.records...)
+}
+
+// log is the engine's output as its records carry it, one line each.
+func (f *torchFixture) log() string {
+	var b strings.Builder
+	for _, r := range f.output.snapshot() {
+		if r.Msg == "engine output" {
+			b.WriteString(r.Attrs["output.private"])
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
 
 // awaitLog reports whether the engine log holds text within the wait.
 func (f *torchFixture) awaitLog(text string, within time.Duration) bool {
@@ -623,14 +661,14 @@ func TestTorchVideoEngineCrashIsLost(t *testing.T) {
 	}
 	waitUntil(t, func() bool { _, released, _ := leases.counts(); return len(released) == 1 })
 	// KIT-P3: the engine's own exit code is recorded, through the
-	// venv launcher, and is the engine log's last line.
+	// venv launcher, after the engine's last output record, and the exit
+	// carries the engine's last lines (ruling 2026-11-23 logging adoption 6).
 	x := exits.await(t)
 	if x.Engine != "oa-torch-engine" || x.Model != f.engine.Set.Name || x.Code != 7 || x.Stopped || !x.Notable() {
 		t.Fatalf("exit record %+v", x)
 	}
-	waitUntil(t, func() bool { return strings.Contains(f.log(), "pytorch: "+x.Line()) })
-	if lines := strings.Split(strings.TrimSpace(f.log()), "\n"); lines[len(lines)-1] != "pytorch: "+x.Line() {
-		t.Fatalf("the exit line is not the log's last: %q", lines[len(lines)-1])
+	if lines := strings.Split(strings.TrimSpace(f.log()), "\n"); x.Output == "" || !strings.HasSuffix(x.Output, lines[len(lines)-1]) {
+		t.Fatalf("the exit's tail %q does not end with the engine's last record %q", x.Output, lines[len(lines)-1])
 	}
 }
 
@@ -664,8 +702,8 @@ func TestTorchVideoEngineFaultIsRecorded(t *testing.T) {
 			t.Fatalf("no faulthandler trace in the engine log:\n%s", log)
 		}
 	}
-	if !strings.Contains(log, "in generate") || !strings.Contains(log, "pytorch: "+x.Line()) {
-		t.Fatalf("the trace does not name the job's frame, or the exit line is missing:\n%s", log)
+	if !strings.Contains(log, "in generate") || !strings.Contains(x.Output, "in generate") {
+		t.Fatalf("the trace does not name the job's frame, or the exit's tail lacks it:\n%s\ntail:\n%s", log, x.Output)
 	}
 	// The session's job line and the set's last phase place the fault.
 	records := f.records(t)
@@ -697,6 +735,16 @@ func TestTorchVideoFailureCarriesNoEngineText(t *testing.T) {
 	if !f.awaitLog("never leaves the engine", 10*time.Second) {
 		t.Fatalf("the engine's own text is not in its log: %s", f.log())
 	}
+	f.privateOnly(t, "never leaves the engine")
+	for _, r := range f.output.snapshot() {
+		if r.Msg == "engine output" && (r.Level != logwire.LevelInfo || r.Attrs["output.stream"] != "stderr" || r.Attrs["output.pid"] == "" ||
+			r.Attrs["output.launch"] == "" || r.Attrs["output.program"] == "") {
+			t.Fatalf("engine record %+v", r)
+		}
+	}
+	if logs, _ := filepath.Glob(filepath.Join(f.dir, "state", "logs", "*")); len(logs) != 0 {
+		t.Fatalf("engine log files %v", logs)
+	}
 	if !h.Loaded(torchTestModel) {
 		t.Fatal("a failed job stopped the engine")
 	}
@@ -716,7 +764,7 @@ func TestTorchVideoDeviceLostConfirmedIsAReset(t *testing.T) {
 	if o.Status != wire.VideoStateFailed || o.Reason != gpufault.WordReset {
 		t.Fatalf("observed %+v; log %s", o, f.log())
 	}
-	fault := nextGPUFault(t, r.faults)
+	fault := r.nextFault(t)
 	if fault.Source != "oa-torch-engine: hipErrorLaunchFailure" || len(fault.Quarantined) != 1 ||
 		!strings.Contains(fault.Quarantined[0].Fingerprint.Model, "set=torch:"+torchTestModel) {
 		t.Fatalf("fault %+v", fault)
@@ -727,6 +775,31 @@ func TestTorchVideoDeviceLostConfirmedIsAReset(t *testing.T) {
 		t.Fatalf("the identical request was admitted: %+v", a)
 	}
 	waitUntil(t, func() bool { _, released, _ := leases.counts(); return len(released) == 1 })
+}
+
+// PYTORCH-T8 with RES-G2: a video whose engine lost its device reads
+// gpu:reset and joins the fault's record while its lease release is held
+// back; the video is classified at the loss, before that cleanup.
+func TestTorchVideoDeviceLostWithSlowCleanupIsAReset(t *testing.T) {
+	engineRuns(t)
+	for trial := range 3 {
+		t.Run(strconv.Itoa(trial), func(t *testing.T) {
+			f := newTorchFixture(t, "--mode=device-lost")
+			r := newGPURig(t)
+			leases := newFakeLeases()
+			r.releaseAfterClassifying(t, leases)
+			h := f.host(t, leases, func(o *Options) { o.GPU = r.guard })
+			o := awaitVideo(t, h, startVideo(t, h, f.request(t, "job-1")), wire.VideoStateFailed, wire.VideoStateCompleted)
+			if o.Status != wire.VideoStateFailed || o.Reason != gpufault.WordReset {
+				t.Fatalf("observed %+v; log %s", o, f.log())
+			}
+			fault := r.nextFault(t)
+			if fault.Source != "oa-torch-engine: hipErrorLaunchFailure" || len(fault.Quarantined) != 1 {
+				t.Fatalf("fault %+v", fault)
+			}
+			waitUntil(t, func() bool { _, released, _ := leases.counts(); return len(released) == 1 })
+		})
+	}
 }
 
 // PYTORCH-T8, RES-G1: a device-lost line from an engine that keeps
@@ -851,7 +924,7 @@ func TestTorchEngineLoadRefusalNamesTheFile(t *testing.T) {
 	mu.Lock()
 	said := strings.Join(reported, "\n")
 	mu.Unlock()
-	want := fmt.Sprintf("model file %s (%s) failed its pin check; the engine log is %s", byRole[first], first, f.engine.Log)
+	want := fmt.Sprintf("model file %s (%s) failed its pin check; the engine's reason is in pytorchd's log as engine output", byRole[first], first)
 	if !strings.Contains(said, want) {
 		t.Fatalf("the provider's log line %q does not say %q", said, want)
 	}
@@ -936,6 +1009,40 @@ func TestTorchProtocolRefusesAnUnterminatedLongHeader(t *testing.T) {
 type neverEnding struct{}
 
 func (neverEnding) Read([]byte) (int, error) { select {} }
+
+// A computer whose graphics lack the stack's declared target family gets one
+// refusal sentence, engine:gpu-family, before any lease or launch; the same
+// engine on a computer of that family runs.
+func TestTorchGPUFamilyMismatchIsRefusedBeforeLaunch(t *testing.T) {
+	engineRuns(t)
+	f := newTorchFixture(t)
+	f.engine.gpuFamilies = func() ([]string, error) { return []string{"gfx1100"}, nil }
+	if _, err := f.engine.gpuGate(); WordOf(err) != errGPUFamily ||
+		!strings.Contains(err.Error(), "The PyTorch engine is built for other (gfx-test) graphics, and this computer has none.") {
+		t.Fatalf("gate on another family: %v", err)
+	}
+	leases := newFakeLeases()
+	h := f.host(t, leases, nil)
+	o := awaitVideo(t, h, startVideo(t, h, f.request(t, "job-1")), wire.VideoStateFailed, wire.VideoStateCompleted)
+	if o.Status != wire.VideoStateFailed || o.Reason != errGPUFamily {
+		t.Fatalf("observed %+v", o)
+	}
+	if acquires, _, _ := leases.counts(); acquires != 0 || len(f.records(t)) != 0 {
+		t.Fatalf("a mismatched computer leased %d times or started the engine", acquires)
+	}
+	f.engine.gpuFamilies = func() ([]string, error) { return []string{"gfx-test"}, nil }
+	h = f.host(t, newFakeLeases(), nil)
+	if o := awaitVideo(t, h, startVideo(t, h, f.request(t, "job-2")), wire.VideoStateFailed, wire.VideoStateCompleted); o.Status != wire.VideoStateCompleted {
+		t.Fatalf("matching family: %+v", o)
+	}
+}
+
+// The reviewed stack declares the family Setup offers it for.
+func TestTorchTargetFamilyIsTheReviewedStacks(t *testing.T) {
+	if TargetFamily() == "" || TargetFamily() != reviewedTorchRuntime.TargetFamily {
+		t.Fatalf("target family %q", TargetFamily())
+	}
+}
 
 // PYTORCH-T4, INF-EL3: the path-length gate runs on the venv's hipBLASLt
 // and rocBLAS kernel folders before the lease; a folder too deep for its
@@ -1077,5 +1184,21 @@ func TestTorchFirstFrameIsRawRGB(t *testing.T) {
 	}
 	if _, err := rgb(buf.Bytes(), 4, 4); err == nil {
 		t.Fatal("a frame of another size passed")
+	}
+}
+
+// privateOnly fails when text is in any record of the provider outside an
+// engine output record's output.private (KIT-P2, logging LOG-P12).
+func (f *torchFixture) privateOnly(t *testing.T, text string) {
+	t.Helper()
+	for _, r := range f.output.snapshot() {
+		if strings.Contains(r.Msg, text) {
+			t.Fatalf("%q in the message of %+v", text, r)
+		}
+		for k, v := range r.Attrs {
+			if strings.Contains(v, text) && (k != "output.private" || r.Msg != "engine output") {
+				t.Fatalf("%q under %s of %+v", text, k, r)
+			}
+		}
 	}
 }

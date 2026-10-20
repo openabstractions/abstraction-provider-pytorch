@@ -45,7 +45,7 @@ func TestLiveTorchImageOnTheCard(t *testing.T) {
 	}
 	engine := &TorchEngine{Python: component.Python(), Set: set,
 		Places: TorchModelPlaces(state, set), ModelRecord: TorchModelRecord(state, set),
-		State: filepath.Join(state, "torch"), Ready: 10 * time.Minute, Log: filepath.Join(state, "logs", "torch.log"),
+		State: filepath.Join(state, "torch"), Ready: 10 * time.Minute,
 		MemoryLimit: set.Commit, Sandbox: component.Manifest()}
 	h, err := New(Options{Leases: newFakeLeases(), Idle: time.Minute, Wait: time.Minute,
 		Image: &ImageOptions{Model: set.Name, Torch: engine}})
@@ -66,7 +66,7 @@ func TestLiveTorchImageOnTheCard(t *testing.T) {
 		t.Logf("%6.1f s %3d%% %s", time.Since(start).Seconds(), percent, phase)
 	})
 	if reply.Outcome != wire.ReplyOutcomeCompleted || len(reply.Images) != 1 {
-		t.Fatalf("reply %s %q after %.1f s; engine log %s", reply.Outcome, reply.Reason, time.Since(start).Seconds(), engine.Log)
+		t.Fatalf("reply %s %q after %.1f s", reply.Outcome, reply.Reason, time.Since(start).Seconds())
 	}
 	picture, err := png.Decode(bytes.NewReader(reply.Images[0].Data))
 	if err != nil {

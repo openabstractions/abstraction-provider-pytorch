@@ -160,8 +160,10 @@ func (k *torchKind) Run(ctx context.Context, op *videoOp) {
 	job := map[string]any{"op": "generate", "set": k.sp.Set.Name, "id": op.ID(), "prompt": params.Prompt, "seed": params.Seed,
 		"width": params.Width, "height": params.Height, "frames": params.Frames, "fps": params.FPS}
 	if err := running.conn.send(job, frame); err != nil {
+		// Classified at the loss, before the stop (see torchImage.lost).
+		reason := v.Lost(ctx, op)
 		k.shared.stop(running, k.sp.Set.Name, "video engine lost")
-		v.Finish(op, wire.VideoStateFailed, v.Lost(ctx, op), nil)
+		v.Finish(op, wire.VideoStateFailed, reason, nil)
 		return
 	}
 	v.SetState(op, wire.VideoStateGenerating, 0)
@@ -207,10 +209,13 @@ func (k *torchKind) Run(ctx context.Context, op *videoOp) {
 			v.Finish(op, wire.VideoStateFailed, videoEngineTimeout, nil)
 			return
 		case <-running.conn.closed:
-			k.shared.stop(running, k.sp.Set.Name, "video engine lost")
-			if !cancelSent {
-				v.Finish(op, wire.VideoStateFailed, v.Lost(ctx, op), nil)
+			if cancelSent {
+				k.shared.stop(running, k.sp.Set.Name, "video engine lost")
+				return
 			}
+			reason := v.Lost(ctx, op)
+			k.shared.stop(running, k.sp.Set.Name, "video engine lost")
+			v.Finish(op, wire.VideoStateFailed, reason, nil)
 			return
 		case m := <-sink.messages:
 			switch m.Type {
@@ -253,8 +258,9 @@ func (k *torchKind) Run(ctx context.Context, op *videoOp) {
 					case <-running.process.exited:
 					case <-time.After(deviceLostConfirm):
 					}
+					reason := v.Lost(ctx, op)
 					k.shared.stop(running, k.sp.Set.Name, "video engine lost its device")
-					v.Finish(op, wire.VideoStateFailed, v.Lost(ctx, op), nil)
+					v.Finish(op, wire.VideoStateFailed, reason, nil)
 				case "input":
 					v.Finish(op, wire.VideoStateFailed, videoEngineRefused, nil)
 				default:

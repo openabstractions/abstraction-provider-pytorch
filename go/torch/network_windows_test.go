@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	"github.com/openabstractions/abstraction-provider-kit/go/testsupport"
 )
 
@@ -201,8 +201,8 @@ func TestContainedEngineReachesNoNetwork(t *testing.T) {
 	}
 }
 
-// installWheelComponent installs a component, with Setup's byte-compile,
-// whose lock is the one wheel of files, and removes it when the test ends,
+// installWheelComponent installs a component whose lock is one wheel of
+// files, and removes it when the test ends,
 // leaving no profile (KIT-S4).
 func installWheelComponent(t *testing.T, files map[string]string) (Component, torchRuntime, error) {
 	t.Helper()
@@ -225,10 +225,10 @@ func installWheelComponent(t *testing.T, files map[string]string) (Component, to
 	}
 	c := Component{Root: filepath.Join(dir, "component")}
 	err = InstallComponent(context.Background(), ComponentInstall{Component: c, PythonHome: home,
-		Wheels: []string{filepath.Join(dir, "wheels")}, State: filepath.Join(dir, "state", "torch"), Compile: true,
+		Wheels: []string{filepath.Join(dir, "wheels")}, State: filepath.Join(dir, "state", "torch"),
 		runtime: rt, lock: lockFor([3]string{"oa-planted-pkg", "1.0", sum})})
 	t.Cleanup(func() {
-		removal, err := RemoveComponent(c, nil)
+		removal, err := removeComponent(c, nil, sandbox.Remove, sandbox.Profiles, removeTree)
 		if err != nil {
 			t.Errorf("remove the component: %v", err)
 		} else if len(removal.Changed) > 0 || !removal.ProfileDeleted {
@@ -238,12 +238,8 @@ func installWheelComponent(t *testing.T, files map[string]string) (Component, to
 	return c, rt, err
 }
 
-// Setup's byte-compile runs no wheel code (InstallComponent: "nothing in a
-// wheel runs"): the interpreter outside the sandbox starts without its site
-// module, so a wheel's .pth file, which site executes, never runs
-// uncontained during Setup, where it could reach the network. The control
-// shows the same .pth runs once site does.
-func TestSetupCompileRunsNoWheelCode(t *testing.T) {
+// Setup installs without running wheel code or generating bytecode caches.
+func TestSetupRunsNoWheelCode(t *testing.T) {
 	engineRuns(t)
 	marker := filepath.Join(t.TempDir(), "pth-ran")
 	c, rt, err := installWheelComponent(t, map[string]string{
@@ -254,17 +250,11 @@ func TestSetupCompileRunsNoWheelCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	site := filepath.Join(c.Venv(), filepath.FromSlash(rt.SitePackages))
-	if entries, err := os.ReadDir(filepath.Join(site, "oa_planted_pkg", "__pycache__")); err != nil || len(entries) == 0 {
-		t.Fatalf("Setup compiled nothing: %v %v", entries, err)
+	if _, err := os.Lstat(filepath.Join(site, "oa_planted_pkg", "__pycache__")); !os.IsNotExist(err) {
+		t.Fatalf("Setup generated a bytecode cache: %v", err)
 	}
-	if _, err := os.Lstat(marker); err == nil {
-		t.Fatal("a wheel's .pth file ran during Setup's compile, outside the sandbox")
-	}
-	if out, err := exec.Command(c.Python(), "-I", "-c", "pass").CombinedOutput(); err != nil {
-		t.Fatalf("control: %v %s", err, out)
-	}
-	if _, err := os.Lstat(marker); err != nil {
-		t.Fatalf("control: the .pth file does not run even with site: %v", err)
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the wheel's .pth marker is no longer absent: %v", err)
 	}
 }
 

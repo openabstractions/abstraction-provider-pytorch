@@ -310,7 +310,7 @@ func extract(f *zip.File, dest string, row recordRow, check bool) error {
 		return err
 	}
 	defer src.Close()
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -321,10 +321,6 @@ func extract(f *zip.File, dest string, row recordRow, check bool) error {
 	}
 	if err == nil && check && (n != row.size || hex.EncodeToString(h.Sum(nil)) != row.digest) {
 		err = errors.New("its bytes are not the ones its RECORD lists")
-	}
-	if err != nil {
-		//unchecked: the extraction failure is the error returned
-		os.Remove(dest)
 	}
 	return err
 }
