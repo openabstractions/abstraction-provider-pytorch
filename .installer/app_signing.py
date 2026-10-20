@@ -76,8 +76,13 @@ def producer_title(version, redist_sha):
     return f'installer unsigned v{version} redist {redist_sha}'
 
 
-def artifact_name(kind, version, attempt):
-    return f'{kind}-unsigned-{version}-{attempt}'
+# A producer may hand redist its files in rounds: an adopter's settings worker is
+# signed first and packaged into the MSI the installer round then signs.
+ROUNDS = {'installer': '', 'worker': 'worker-'}
+
+
+def artifact_name(kind, version, attempt, round='installer'):
+    return f'{kind}-unsigned-{ROUNDS[round]}{version}-{attempt}'
 
 
 def signed_name(repository, version, attempt):
@@ -120,15 +125,17 @@ def admit(repository, run_id, artifact_id, digest, version, redist_sha, *, api=g
     if compared.get('status') not in ('identical', 'ahead'):
         raise ValueError('producer commit is not on the repository main branch')
     artifact = api(f'repos/{repository}/actions/artifacts/{artifact_id}')
+    rounds = [name for name in ROUNDS if (row['kind'] == 'adopter' or name == 'installer')
+              and artifact.get('name') == artifact_name(row['kind'], version, attempt, name)]
     if (artifact.get('id') != artifact_id or artifact.get('expired') is not False
-            or artifact.get('name') != artifact_name(row['kind'], version, attempt)
+            or len(rounds) != 1
             or artifact.get('digest') != 'sha256:' + digest
             or (artifact.get('workflow_run') or {}).get('id') != run_id
             or (artifact.get('workflow_run') or {}).get('head_sha') != source):
         raise ValueError('unsigned artifact differs from the admitted producer run')
     return dict(schema=1, repository=repository, kind=row['kind'], engine=row['engine'], version=version,
                 source=source, run=run_id, attempt=attempt, artifact=artifact_id, digest=digest,
-                redist=redist_sha)
+                redist=redist_sha, round=rounds[0])
 
 
 def extract(data, digest, out):
@@ -220,6 +227,12 @@ def sign_files(admission, unsigned, signed, signtool, *, relay=None, policy=None
         sys.path.insert(0, str(windows))
         import windows_signing as relay
         policy = json.loads((windows / 'certum_simplysign.json').read_text(encoding='utf-8'))
+    plan_data = json.loads((Path(unsigned) / PLAN).read_text(encoding='utf-8'))
+    stage = (plan_data.get('round') or {}).get('stage', 'installer')
+    if stage != admission.get('round', 'installer'):
+        raise ValueError(f'the sign plan is for the {stage} round; the producer handed in the {admission.get("round", "installer")} round')
+    if stage != 'installer' and 'package' in plan_data:
+        raise ValueError('only the installer round packages signed files')
     signed = Path(signed)
     files = []
     for item in planned(unsigned):
@@ -312,7 +325,7 @@ def main(argv=None):
         if args.github_output:
             with args.github_output.open('a', encoding='utf-8') as stream:
                 stream.write(f"admission={text}\nsource={record['source']}\nkind={record['kind']}\n"
-                             f"engine={record['engine']}\n")
+                             f"engine={record['engine']}\nround={record['round']}\n")
     elif args.command == 'receive':
         if not any(key[0] == args.repository for key in roster()):
             raise ValueError(f'{args.repository} is not in app-signing.tsv')

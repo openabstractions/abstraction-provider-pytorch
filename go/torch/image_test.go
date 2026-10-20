@@ -443,32 +443,57 @@ func TestTorchJoinedSetIsNotIdledUnderARunningJob(t *testing.T) {
 	engineRuns(t)
 	f := newTorchFixture(t, "--step=0.5", "--steps=16")
 	leases := newFakeLeases()
-	h := f.bothHost(t, leases, func(o *Options) { o.Idle = 11 * time.Second })
+	// The idle time ends inside the second video, which starts as the image
+	// ends: the image set reads idle only if the job does not hold it.
+	h := f.bothHost(t, leases, func(o *Options) { o.Idle = 3 * time.Second })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go h.Run(ctx)
 	if o := awaitVideo(t, h, startVideo(t, h, f.request(t, "job-1")), wire.VideoStateCompleted, wire.VideoStateFailed); o.Status != wire.VideoStateCompleted {
 		t.Fatalf("first video %+v; log %s", o, f.log())
 	}
-	if reply, _ := runImage(t, h, context.Background(), imageRequest("a lighthouse")); reply.outcome != wire.ReplyOutcomeCompleted {
+	imaged := make(chan wireReply, 1)
+	go func() {
+		reply, _ := runImage(t, h, context.Background(), imageRequest("a lighthouse"))
+		imaged <- reply
+	}()
+	waitUntil(t, func() bool { running, _ := engineJob(h); return running })
+	// The second video waits for the image's job and starts as it ends, so
+	// no idle time passes between the two jobs.
+	op := startVideo(t, h, f.request(t, "job-2"))
+	if reply := <-imaged; reply.outcome != wire.ReplyOutcomeCompleted {
 		t.Fatalf("image %+v", reply)
 	}
-	o, stayed, idle := followSecondVideo(t, h, f)
+	o, stayed, idle := followSecondVideo(t, h, op)
 	if o.Status != wire.VideoStateCompleted {
 		t.Fatalf("second video %+v; log %s", o, f.log())
 	}
 	if !stayed || idle {
-		t.Fatalf("under the running video: image loaded throughout %v, image ever idle %v", stayed, idle)
+		t.Fatalf("under the running video: image loaded throughout %v, image ever idle %v; log %s", stayed, idle, f.log())
 	}
 	waitUntil(t, func() bool { return !h.Loaded(torchImageModel) })
 }
 
-// followSecondVideo runs a second video and watches the image set while the
-// video's job holds the process: whether it stayed loaded in the engine and
-// whether it ever read idle to the holder.
-func followSecondVideo(t *testing.T, h *Host, f *torchFixture) (wire.VideoObservation, bool, bool) {
+// engineJob reports whether the engine runs a job now, and if so whether
+// the image set is loaded in it.
+func engineJob(h *Host) (running, imageLoaded bool) {
+	h.torch.mu.Lock()
+	p := h.torch.running
+	h.torch.mu.Unlock()
+	if p == nil || p.conn == nil {
+		return false, false
+	}
+	p.conn.mu.Lock()
+	job := p.conn.job
+	p.conn.mu.Unlock()
+	return job != nil, job != nil && p.conn.loaded(torchImageModel)
+}
+
+// followSecondVideo watches the image set while the video op's job runs in
+// the engine: whether it stayed loaded there and whether it ever read idle
+// to the holder. Moments with no job in the engine are not judged.
+func followSecondVideo(t *testing.T, h *Host, op string) (wire.VideoObservation, bool, bool) {
 	t.Helper()
-	op := startVideo(t, h, f.request(t, "job-2"))
 	done := make(chan wire.VideoObservation, 1)
 	go func() { done <- awaitVideo(t, h, op, wire.VideoStateCompleted, wire.VideoStateFailed) }()
 	stayed, idle := true, false
@@ -477,13 +502,11 @@ func followSecondVideo(t *testing.T, h *Host, f *torchFixture) (wire.VideoObserv
 		case o := <-done:
 			return o, stayed, idle
 		case <-time.After(50 * time.Millisecond):
-			h.torch.mu.Lock()
-			running := h.torch.running
-			h.torch.mu.Unlock()
-			if running == nil || len(h.torch.slot) == 0 {
+			running, loaded := engineJob(h)
+			if !running {
 				continue
 			}
-			if !running.conn.loaded(torchImageModel) {
+			if !loaded {
 				stayed = false
 			}
 			if !h.torch.busy(torchImageModel) {
