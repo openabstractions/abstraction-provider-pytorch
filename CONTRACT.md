@@ -36,14 +36,17 @@ release it left.
 
 ## Declared, leased, guarded and routed
 
-**[PYTORCH-D1] The provider is declared with its card.** `openabstractions
-models host` with `--video-kind torch`, `--torch-python` or `--image-model` declares this
-provider, `pytorch`, as its own native provider: `pytorchd serve` with its
+**[PYTORCH-D1] The provider is declared with its card.** `pytorchd declare`
+with `--python` and `--video-model`, `--image-model` or both registers this
+provider, `pytorch`, through `openabstractions provider add -` as its own
+native provider: `pytorchd serve` with its
 endpoint, `card:0` among its resources and `video@1` or `image@1` among its
 contracts. It names a lease endpoint only when the person named one; the
 runtime that starts the provider names its own
-(`ABSTRACTION_RESOURCE_ENDPOINT`, facade FAC-R8). A `--state` named for the
-model host gives this provider that folder's `pytorch` folder. The runtime writes the program's
+(`ABSTRACTION_RESOURCE_ENDPOINT`, facade FAC-R8). A `--state` names this
+provider's own folder. Without `--python` or `--root` it names the one
+installed engine folder as `--root`; with none or more than one it ends
+with exit 2 and a sentence that names `--root`. The runtime writes the program's
 hold on `card:0` and on `awake` from that declaration, as for every card
 provider (facade FAC-R3), and routes callers to it through the router; no
 application reaches its endpoint.
@@ -285,7 +288,14 @@ clips. An option or value the row does not offer exits 2.
 are two holder components of one engine process, as measured with FLUX.2
 [klein] and Hummingbird-XT (research/live-runs/2026-10-02.md phase 1).
 With `--image-model` given twice,
-two image sets are, as Setup serves FLUX.2 [klein] and `z-image-turbo`. Either set loads first and starts
+two image sets are, as Setup serves FLUX.2 [klein] and `z-image-turbo`. With neither flag,
+`serve` serves every image set the package's `models.json` offers, and a set whose files are not
+held is refused at its load, before any loaded set gives way. Each set loads under its own lease
+and the process keeps no count of its own: as many load side by side as memory allows. When a load
+does not fit, the lease service asks this process's idle sets to give way like any other lease, the
+oldest lease first, and a set answering a request gives way once that answer ends (resource RES-L9).
+The process's memory limit is then every offered set's commit together, unless `--memory-limit`
+names one. Either set loads first and starts
 the process under its own lease, to which the process is bound; the other
 joins the running process with `load` and holds a second lease, bound to
 no process (one child binds to one lease, RES-L2), of the two sets'
@@ -440,6 +450,33 @@ lease go; if cleanup exceeds its budget, Stop reports failure and the lease
 remains held. CPU tests cover
 local loopback denial, an admitted OA pipe exchange and a denied competing
 server instance, nested grant removal and immediate Setup after Host.Close.
+
+## Provider-runtime protocol
+
+**[PYTORCH-S1] Setup drives a staged runtime through three fixed command
+lines.** Every engine package whose Setup engine declares the
+`provider-runtime` staged install answers the same lines from its provider
+program in the core's tools folder. Setup passes nothing else.
+
+| Line | When | Effect |
+|---|---|---|
+| `setup install --root C --python-home P --wheels W --source S --state T` | once, after Setup unpacked the package and allocated the component root `C` | builds the runtime and its sandbox at `C`; Ready is the sandbox manifest's phase |
+| `models install --set SET --from STAGE --models-root ROOT --state T` | at a set install, for each held set not yet proved for this package digest | reads every file of `SET` once where it lies below `STAGE` and records its place in `T`; idempotent over held files |
+| `engine check --set SET --root C --state T` | once after a preparation, for each set the registration serves | checks the recorded set against the runtime at `C` |
+
+Setup's registration line is the manifest's line followed by `--root C
+--source S --state T`, the folders Setup installed the package in. A package
+update moves the line to the new version's folders once the new version is
+installed; until then the earlier line and its folders serve. `pytorchd
+serve` derives no folder: a line without these words keeps the defaults of
+0.9.0, `<account data>\OpenAbstractions\providers\pytorch` for state and
+`<account data>\OpenAbstractions\engines\pytorch` for the root.
+
+A set proved for the installed package digest stays proved: loading never
+waits for a proof. A set whose plain files the runtime freed because OA's
+model store holds them as packages keeps its proof. While the model store
+cannot be read, earlier proofs stand. The journal keeps the proofs under its
+JSON name `pytorch_proved`.
 
 ## GPU faults
 

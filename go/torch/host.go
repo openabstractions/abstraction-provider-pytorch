@@ -241,10 +241,19 @@ func New(options Options) (*Host, error) {
 		// both sets as image@1, one process holding either or both
 		// (PYTORCH-T10).
 		served := []ImageOptions{*options.Image}
-		if t := options.Image.Torch; options.Video == nil && t.Beside != nil && t.Beside.Set.Profile == torchProfileImage {
-			second := *options.Image
-			second.Model = t.Beside.Set.Name
-			served = append(served, second)
+		if t := options.Image.Torch; options.Video == nil && t != nil {
+			others := append([]TorchSetPlace(nil), t.More...)
+			if t.Beside != nil {
+				others = append([]TorchSetPlace{*t.Beside}, others...)
+			}
+			for _, other := range others {
+				if other.Set.Profile != torchProfileImage {
+					return nil, fmt.Errorf("pytorch: %s is no image set", other.Set.Name)
+				}
+				next := *options.Image
+				next.Model = other.Set.Name
+				served = append(served, next)
+			}
 		}
 		h.images = &torchImages{}
 		var names []string

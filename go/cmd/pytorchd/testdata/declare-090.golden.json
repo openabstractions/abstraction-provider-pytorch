@@ -1,0 +1,159 @@
+[
+  {
+    "Input": {
+      "Name": "image",
+      "Program": "C:\\OA\\tools\\pytorchd.exe",
+      "Resource": "",
+      "Card": "",
+      "State": "",
+      "Python": "C:\\OA\\e\\pt\\venv\\Scripts\\python.exe",
+      "Source": "",
+      "VideoModel": "",
+      "ImageModel": "flux2-klein-4b",
+      "Options": null,
+      "Passthrough": null,
+      "Runtime": [
+        "C:\\OA\\tools\\openabstractions.exe"
+      ]
+    },
+    "Name": "pytorch",
+    "Program": "C:\\OA\\tools\\pytorchd.exe",
+    "Endpoint": "pytorch",
+    "Arguments": [
+      "serve",
+      "--endpoint",
+      "{endpoint}",
+      "--resource",
+      "card:0",
+      "--runtime-program",
+      "C:\\OA\\tools\\openabstractions.exe",
+      "--python",
+      "C:\\OA\\e\\pt\\venv\\Scripts\\python.exe",
+      "--image-model",
+      "flux2-klein-4b"
+    ],
+    "Contracts": [
+      "abstraction.inference/image@1"
+    ],
+    "Resources": [
+      "card:0",
+      "profile:image"
+    ],
+    "Models": [
+      "image:flux2-klein-4b"
+    ]
+  },
+  {
+    "Input": {
+      "Name": "video-own-python",
+      "Program": "C:\\OA\\tools\\pytorchd.exe",
+      "Resource": "my-leases",
+      "Card": "1",
+      "State": "D:\\iso\\modelhost\\pytorch",
+      "Python": "D:\\py\\python.exe",
+      "Source": "D:\\hb\\infer",
+      "VideoModel": "hummingbird-xt-i2v",
+      "ImageModel": "",
+      "Options": [
+        "decode-dtype=bf16"
+      ],
+      "Passthrough": [
+        "--idle",
+        "10m"
+      ],
+      "Runtime": [
+        "C:\\OA\\tools\\openabstractions.exe",
+        "C:\\OA\\tools\\openabstractions-panel.exe"
+      ]
+    },
+    "Name": "pytorch",
+    "Program": "C:\\OA\\tools\\pytorchd.exe",
+    "Endpoint": "pytorch",
+    "Arguments": [
+      "serve",
+      "--endpoint",
+      "{endpoint}",
+      "--resource-endpoint",
+      "my-leases",
+      "--resource",
+      "card:1",
+      "--runtime-program",
+      "C:\\OA\\tools\\openabstractions.exe",
+      "--runtime-program",
+      "C:\\OA\\tools\\openabstractions-panel.exe",
+      "--state",
+      "D:\\iso\\modelhost\\pytorch",
+      "--python",
+      "D:\\py\\python.exe",
+      "--source",
+      "D:\\hb\\infer",
+      "--video-model",
+      "hummingbird-xt-i2v",
+      "--video-model-option",
+      "decode-dtype=bf16",
+      "--idle",
+      "10m"
+    ],
+    "Contracts": [
+      "abstraction.inference/video@1"
+    ],
+    "Resources": [
+      "card:1",
+      "profile:video"
+    ],
+    "Models": [
+      "video:hummingbird-xt-i2v"
+    ]
+  },
+  {
+    "Input": {
+      "Name": "video-and-image",
+      "Program": "C:\\OA\\tools\\pytorchd.exe",
+      "Resource": "",
+      "Card": "",
+      "State": "",
+      "Python": "D:\\py\\python.exe",
+      "Source": "D:\\hb\\infer",
+      "VideoModel": "hummingbird-xt-i2v",
+      "ImageModel": "z-image-turbo",
+      "Options": null,
+      "Passthrough": null,
+      "Runtime": [
+        "C:\\OA\\tools\\openabstractions.exe"
+      ]
+    },
+    "Name": "pytorch",
+    "Program": "C:\\OA\\tools\\pytorchd.exe",
+    "Endpoint": "pytorch",
+    "Arguments": [
+      "serve",
+      "--endpoint",
+      "{endpoint}",
+      "--resource",
+      "card:0",
+      "--runtime-program",
+      "C:\\OA\\tools\\openabstractions.exe",
+      "--python",
+      "D:\\py\\python.exe",
+      "--source",
+      "D:\\hb\\infer",
+      "--video-model",
+      "hummingbird-xt-i2v",
+      "--image-model",
+      "z-image-turbo"
+    ],
+    "Contracts": [
+      "abstraction.inference/video@1",
+      "abstraction.inference/image@1"
+    ],
+    "Resources": [
+      "card:0",
+      "profile:video",
+      "profile:image"
+    ],
+    "Models": [
+      "video:hummingbird-xt-i2v",
+      "image:z-image-turbo"
+    ]
+  }
+]

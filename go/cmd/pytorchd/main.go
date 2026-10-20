@@ -91,6 +91,9 @@ Usage:
                  [--model-store DIR]
   pytorchd engine check [--set SET] [--python PATH] [--root DIR] [--source DIR]
                  [--state DIR]
+  pytorchd declare --python PATH (--video-model SET | --image-model SET) ...
+                       register this provider with your own Python, sets and
+                       options; "pytorchd declare --help" lists them
   pytorchd models install [--set SET] --from DIR... [--home DIR]
                  [--models-root DIR] [--job-store DIR] [--state DIR]
   pytorchd models check [--set SET] [--state DIR]
@@ -153,7 +156,9 @@ Options:
                            hummingbird-xt-i2v takes decode-dtype=f32 (the
                            default, AMD's) or bf16
   --image-model SET        serve image@1 for SET (flux2-klein-4b, flux2-klein-4b-compact or
-                           z-image-turbo); given twice, one engine serves two image sets
+                           z-image-turbo); given twice, one engine serves two image sets.
+                           With no set named, every offered image set is served,
+                           two loaded at once, the latest request first
   --resource-endpoint PATH abstraction.resource/leases@1's platform endpoint;
                            default $ABSTRACTION_RESOURCE_ENDPOINT, or the
                            installed runtime's
@@ -197,6 +202,12 @@ Rights: this provider's program needs abstraction.resource/hold on the card;
 the runtime writes that rule for a declared provider that names card:0.
 `
 
+// commandContext is the context of one command: it ends with the person's
+// interrupt.
+func commandContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
 func main() {
 	// The runtime that launched this provider names a crash output file
 	// and reads it after an exit (logging LOG-S18).
@@ -226,6 +237,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runEngine(args[1:], stdout, stderr, getenv)
 	case "models":
 		return runModels(args[1:], stdout, stderr, getenv)
+	case "declare":
+		return runDeclare(args[1:], stdout, stderr, getenv)
 	case "gpu":
 		return quarantine.Run("pytorchd", args[1:], stateFolder, usage, stdout, stderr)
 	}
@@ -328,7 +341,7 @@ const videoInputLimit = 20 << 20
 
 func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	// ctx is the host's lifetime, ended by an interrupt.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := commandContext()
 	defer stop()
 	if wantsHelp(args) {
 		if _, err := io.WriteString(stdout, usage); err != nil {
@@ -377,12 +390,20 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	if err != nil {
 		return fail(2, "%v", err)
 	}
-	if *videoModel == "" && len(imageModels) == 0 {
-		return fail(2, "at least one --video-model or --image-model is required")
+	// Without a set named, pytorchd serves every image set its package
+	// offers; a set whose files are not held is refused at load.
+	allImages := *videoModel == "" && len(imageModels) == 0
+	if allImages {
+		for _, set := range torch.TorchImageSets() {
+			imageModels = append(imageModels, set.Name)
+		}
+		if len(imageModels) == 0 {
+			return fail(2, "the package offers no image set")
+		}
 	}
 	// One engine process holds at most two sets: a video set and an image
 	// set, or two image sets (PYTORCH-T10).
-	if len(imageModels) > 2 || *videoModel != "" && len(imageModels) > 1 || len(imageModels) == 2 && imageModels[0] == imageModels[1] {
+	if !allImages && (len(imageModels) > 2 || *videoModel != "" && len(imageModels) > 1 || len(imageModels) == 2 && imageModels[0] == imageModels[1]) {
 		return fail(2, "--image-model names one image set, or two different ones without --video-model")
 	}
 	imageModel := new(string)
@@ -410,7 +431,13 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		imageSet = set
 	}
 	var besideSet torch.TorchModelSet
-	if len(imageModels) == 2 {
+	var moreSets []torch.TorchModelSet
+	if allImages {
+		for _, name := range imageModels[1:] {
+			set, _ := torch.TorchModelSetNamed(name)
+			moreSets = append(moreSets, set)
+		}
+	} else if len(imageModels) == 2 {
 		set, ok := torch.TorchModelSetNamed(imageModels[1])
 		if !ok || set.Profile != "image" {
 			return fail(2, "no reviewed PyTorch image set is named %q", imageModels[1])
@@ -507,11 +534,23 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		if besideSet.Name != "" {
 			limit = torch.TorchCommitTogether(imageSet, nil, besideSet)
 		}
+		// With More sets every set the leases admit can be loaded at once:
+		// the limit is all their commits together.
+		if len(moreSets) > 0 {
+			limit = imageSet.Commit
+			for _, set := range moreSets {
+				limit += set.Commit
+			}
+		}
 		e := engine(imageSet, nil, limit)
 		e.Source = ""
 		if besideSet.Name != "" {
 			e.Beside = &torch.TorchSetPlace{Set: besideSet, Places: torch.TorchModelPlaces(state, besideSet),
 				ModelRecord: torch.TorchModelRecord(state, besideSet)}
+		}
+		for _, set := range moreSets {
+			e.More = append(e.More, torch.TorchSetPlace{Set: set, Places: torch.TorchModelPlaces(state, set),
+				ModelRecord: torch.TorchModelRecord(state, set)})
 		}
 		options.Image.Torch = e
 	}

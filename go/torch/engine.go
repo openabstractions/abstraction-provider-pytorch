@@ -157,6 +157,11 @@ type TorchEngine struct {
 	// serves: either set loads first, and the other joins the running
 	// process (PYTORCH-T10).
 	Beside *TorchSetPlace
+	// More are further image sets an image-only engine serves. Each loads
+	// under its own lease; when memory is short the lease service asks an
+	// idle loaded set to give way, and a set answering a request gives way
+	// once that answer is done.
+	More []TorchSetPlace
 	// State is the folder in the provider's private state the engine script,
 	// its tables, its record, its caches, its temporary folder and its
 	// working folder live in.
@@ -210,13 +215,14 @@ type TorchEngine struct {
 	exited func(EngineExit)
 }
 
-// sets are the model sets the engine serves: its own, then Beside's.
+// sets are the model sets the engine serves: its own, then Beside's, then
+// More.
 func (e TorchEngine) sets() []TorchSetPlace {
 	out := []TorchSetPlace{{Set: e.Set, Options: e.Options, Places: e.Places, ModelRecord: e.ModelRecord}}
 	if e.Beside != nil {
 		out = append(out, *e.Beside)
 	}
-	return out
+	return append(out, e.More...)
 }
 
 // place is the served set named name.
@@ -263,8 +269,12 @@ func (e TorchEngine) configured() error {
 	if !identity.SamePathName(filepath.Base(e.Python), e.runtime.Python.Path) {
 		return fmt.Errorf("the interpreter %s is not the venv's %s", e.Python, e.runtime.Python.Path)
 	}
-	if e.Beside != nil && e.Beside.Set.Name == e.Set.Name {
-		return fmt.Errorf("the PyTorch engine names the model set %s twice", e.Set.Name)
+	named := map[string]bool{}
+	for _, sp := range e.sets() {
+		if named[sp.Set.Name] {
+			return fmt.Errorf("the PyTorch engine names the model set %s twice", sp.Set.Name)
+		}
+		named[sp.Set.Name] = true
 	}
 	for _, sp := range e.sets() {
 		if err := sp.Set.valid(); err != nil {

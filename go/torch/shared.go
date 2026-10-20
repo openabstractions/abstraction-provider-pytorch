@@ -53,11 +53,16 @@ type torchShared struct {
 	// last is the latest process started, kept after it exits so a refused
 	// load can still be reported.
 	last *torchProcess
-
 	// slot admits one engine operation at a time: a load, an unload or a
 	// job (hold).
 	slot chan struct{}
 
+	// presentCheck replaces the engine's present check before a lease is
+	// asked for a set; only tests set it.
+	presentCheck func(context.Context, TorchSetPlace) error
+	// standIn, set by tests only, starts a set's component in place of the
+	// engine; the set's lease is its own.
+	standIn func(context.Context, TorchSetPlace) (holder.Owned, error)
 	// beforeStart, set by tests only, runs once a start holds starting.
 	beforeStart func()
 	// unloadWithin replaces stopWithin for an unload's answer; only tests
@@ -133,12 +138,12 @@ func (s *torchShared) ensure(ctx context.Context, name string) (*torchProcess, e
 	for attempt := 0; ; attempt++ {
 		var amount int64
 		err := h.resources.Ensure(ctx, name, func() (holder.Component, error) {
-			if err := s.engine.present(ctx, sp); err != nil {
-				var refusal *Refusal
-				if errors.As(err, &refusal) {
-					return holder.Component{}, refusal
-				}
-				return holder.Component{}, refuse(NoEngine, "%v", err)
+			if err := s.present(ctx, sp); err != nil {
+				return holder.Component{}, err
+			}
+			if s.standIn != nil {
+				amount = sp.Set.Lease
+				return holder.Component{Amount: amount, Start: func(ctx context.Context) (holder.Owned, error) { return s.standIn(ctx, sp) }}, nil
 			}
 			s.mu.Lock()
 			running, base := s.running, s.base
@@ -158,6 +163,9 @@ func (s *torchShared) ensure(ctx context.Context, name string) (*torchProcess, e
 				return nil, refused
 			}
 			return nil, h.mapFailure(name, amount, err)
+		}
+		if s.standIn != nil {
+			return nil, nil
 		}
 		s.mu.Lock()
 		running := s.running
@@ -576,4 +584,21 @@ func (s *torchShared) reportPeak(sp TorchSetPlace, peak int64) {
 func (s *torchShared) stop(running *torchProcess, name, why string) {
 	running.process.stop(stopWithin)
 	s.host.resources.Unload(name, why)
+}
+
+// present proves sp's files before its lease is asked for, so a set that
+// cannot load is refused before any loaded set gives way to it.
+func (s *torchShared) present(ctx context.Context, sp TorchSetPlace) error {
+	check := s.engine.present
+	if s.presentCheck != nil {
+		check = s.presentCheck
+	}
+	if err := check(ctx, sp); err != nil {
+		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			return refusal
+		}
+		return refuse(NoEngine, "%v", err)
+	}
+	return nil
 }

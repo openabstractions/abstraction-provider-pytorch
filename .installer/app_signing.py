@@ -12,6 +12,7 @@ signing secret reaches an app repository. Each signing run needs the owner's yes
   app_signing.py plan    --root DIR FILE...
   app_signing.py sign-files --admission FILE --unsigned DIR --signed DIR --signtool PATH
   app_signing.py accept  --run N --artifact N --digest HEX --version X.Y.Z --out DIR
+                         [--linux-built DIR | --worker-built DIR]
 
 admit reads app-signing.tsv and the producer run through `gh api`; it prints the admission
 record. receive downloads the admitted artifact and refuses any other bytes. seal compares
@@ -20,7 +21,10 @@ and writes app-signing.json beside the signed release. An adopter's producer lis
 files it built unsigned in sign-plan.json (plan); sign-files signs exactly those bytes and
 writes app-signing.json with the signature proofs. accept runs in the app repository's
 release workflow: it admits only a successful owner run of redist's app-signing workflow
-whose record names this repository and commit.
+whose record names this repository and commit. With --linux-built it accepts a linux round only:
+the helper, its two documents and their .p7s, each file equal to the one this run staged. With
+--worker-built it accepts a worker round only: the programs this run built and planned again, signed,
+which the producer then packs into its MSI.
 """
 import argparse
 import hashlib
@@ -43,6 +47,8 @@ SIGNING_OWNER = 'ReinisLusis'
 RECORD = 'app-signing.json'
 PLAN = 'sign-plan.json'
 SIGNABLE = ('.exe', '.dll', '.msi', '.node')
+# A Linux app package's helper and its two documents take detached signatures, <file>.p7s.
+LINUX_DOCUMENTS = ('.OA_APPLICATION_MANIFEST.json', '.OA_PANEL_MANIFEST.json')
 SHA = re.compile(r'[0-9a-f]{40}')
 HEX = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'\d+\.\d+\.\d+')
@@ -77,8 +83,9 @@ def producer_title(version, redist_sha):
 
 
 # A producer may hand redist its files in rounds: an adopter's settings worker is
-# signed first and packaged into the MSI the installer round then signs.
-ROUNDS = {'installer': '', 'worker': 'worker-'}
+# signed first and packaged into the MSI the installer round then signs. The linux round signs a
+# Linux app package's helper and documents, which the producer then packs into its tarball.
+ROUNDS = {'installer': '', 'worker': 'worker-', 'linux': 'linux-'}
 
 
 def artifact_name(kind, version, attempt, round='installer'):
@@ -190,19 +197,34 @@ def seal(admission, unsigned, signed):
     return record
 
 
-def plan(root, names):
+def detached(path):
+    """Whether path is a Linux helper or one of its documents, signed with a detached .p7s."""
+    path = Path(path)
+    if path.name.endswith(LINUX_DOCUMENTS):
+        return True
+    with open(path, 'rb') as stream:
+        return path.suffix == '' and stream.read(4) == b'\x7fELF'
+
+
+def plan(root, names, round='installer'):
     """List the unsigned files an adopter producer hands to redist, with their pins."""
     root = Path(root)
     files = []
     for name in names:
         path = root / name
         if (PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts or not path.is_file()
-                or path.is_symlink() or path.suffix.lower() not in SIGNABLE):
+                or path.is_symlink() or (path.suffix.lower() not in SIGNABLE and not detached(path))):
             raise ValueError(f'{name} is not a signable file inside the plan root')
-        files.append(dict(name=PurePosixPath(name).as_posix(), sha256=file_sha256(path), bytes=path.stat().st_size))
+        item = dict(name=PurePosixPath(name).as_posix(), sha256=file_sha256(path), bytes=path.stat().st_size)
+        if path.suffix.lower() not in SIGNABLE:
+            item['detached'] = True
+        files.append(item)
     if not files or len({item['name'] for item in files}) != len(files):
         raise ValueError('a sign plan lists one or more distinct files')
-    (root / PLAN).write_text(json.dumps(dict(schema=1, files=files), indent=2) + '\n', encoding='utf-8', newline='\n')
+    document = dict(schema=1, files=files)
+    if round != 'installer':
+        document['round'] = dict(stage=round)
+    (root / PLAN).write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8', newline='\n')
     return files
 
 
@@ -212,7 +234,8 @@ def planned(unsigned):
         raise ValueError('sign plan is missing or empty')
     for item in data['files']:
         path = Path(unsigned) / item['name']
-        if (not path.is_file() or Path(item['name']).suffix.lower() not in SIGNABLE
+        kind_ok = path.is_file() and (detached(path) if item.get('detached') else Path(item['name']).suffix.lower() in SIGNABLE)
+        if (not kind_ok
                 or (file_sha256(path), path.stat().st_size) != (item['sha256'], item['bytes'])):
             raise ValueError(f'{item["name"]} differs from the sign plan')
     return data['files']
@@ -235,10 +258,19 @@ def sign_files(admission, unsigned, signed, signtool, *, relay=None, policy=None
         raise ValueError('only the installer round packages signed files')
     signed = Path(signed)
     files = []
-    for item in planned(unsigned):
+    items = planned(unsigned)
+    # Detached signatures are the linux round's, and the linux round signs nothing else.
+    if wrong := [item['name'] for item in items if bool(item.get('detached')) != (stage == 'linux')]:
+        raise ValueError('only the linux round signs Linux files, and it signs only them: ' + ', '.join(wrong))
+    for item in items:
         target = signed / item['name']
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((Path(unsigned) / item['name']).read_bytes())
+        if item.get('detached'):
+            proof = relay.sign_detached(target, policy, signtool)
+            files.append(dict(name=item['name'], sha256=file_sha256(target), bytes=target.stat().st_size,
+                              unsigned_sha256=item['sha256'], detached=True, signature_sha256=proof['signature_sha256']))
+            continue
         relay.sign(target, policy, signtool)
         relay.verify(target, policy, signtool)
         files.append(dict(name=item['name'], sha256=file_sha256(target), bytes=target.stat().st_size,
@@ -283,6 +315,57 @@ def accept(run_id, artifact_id, digest, version, out, *, repository, source, api
     return record
 
 
+def linux_accepted(record, signed, built):
+    """In the producer's finish step: the files of signed are exactly the helper, its two documents
+    and their .p7s that the linux round signed, and the three files are the ones this run built
+    under built/<helper>/. Returns the accepted names."""
+    signed, built = Path(signed), Path(built)
+    files = record.get('files') or []
+    helpers = {PurePosixPath(item.get('name', '')).parts[0] for item in files if item.get('name')}
+    helper = helpers.pop() if len(helpers) == 1 else ''
+    expected = [f'{helper}/{helper}{suffix}' for suffix in ('',) + LINUX_DOCUMENTS]
+    if record.get('round') != 'linux' or not helper or sorted(item['name'] for item in files) != sorted(expected):
+        raise ValueError('the signing record is not a linux round of one helper and its two documents')
+    names = sorted(name + suffix for name in expected for suffix in ('', '.p7s'))
+    present = sorted(path.relative_to(signed).as_posix() for path in signed.rglob('*')
+                     if path.is_file() and path.name != RECORD)
+    if present != names or any(path.is_symlink() for path in signed.rglob('*')):
+        raise ValueError('the signed folder holds other files than the helper, its documents and their signatures')
+    for item in files:
+        path, ours = signed / item['name'], built / item['name']
+        signature = path.with_name(path.name + '.p7s')
+        if (not item.get('detached') or not ours.is_file()
+                or file_sha256(path) != item['sha256'] or item['sha256'] != item.get('unsigned_sha256')
+                or file_sha256(ours) != item['sha256']
+                or file_sha256(signature) != item.get('signature_sha256')):
+            raise ValueError(f'{item["name"]} or its signature differs from the signing record or from this build')
+    return names
+
+
+def worker_accepted(record, signed, built):
+    """In the producer's second run: the signed folder holds exactly the programs a worker round
+    signed, and each signed one is the signature of the program this run built again and planned in
+    built. Returns the accepted names."""
+    signed, built = Path(signed), Path(built)
+    files = record.get('files') or []
+    names = sorted(item.get('name', '') for item in files)
+    if record.get('round') != 'worker' or not files or any(item.get('detached') for item in files) \
+            or len(set(names)) != len(names):
+        raise ValueError('the signing record is not a worker round of signed programs')
+    if names != sorted(item['name'] for item in planned(built)):
+        raise ValueError('the worker round signed other programs than this run built and planned')
+    present = sorted(path.relative_to(signed).as_posix() for path in signed.rglob('*')
+                     if path.is_file() and path.name != RECORD)
+    if present != names or any(path.is_symlink() for path in signed.rglob('*')):
+        raise ValueError('the signed folder holds other files than the programs of the worker round')
+    for item in files:
+        path, ours = signed / item['name'], built / item['name']
+        if (file_sha256(ours) != item.get('unsigned_sha256') or file_sha256(path) != item['sha256']
+                or item['sha256'] == item['unsigned_sha256']):
+            raise ValueError(f'{item["name"]} differs from the signing record or from this build')
+    return names
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     commands = parser.add_subparsers(dest='command', required=True)
@@ -305,6 +388,7 @@ def main(argv=None):
     s.add_argument('--signed', type=Path, required=True)
     p = commands.add_parser('plan')
     p.add_argument('--root', type=Path, required=True)
+    p.add_argument('--round', choices=sorted(ROUNDS), default='installer')
     p.add_argument('files', nargs='+')
     f = commands.add_parser('sign-files')
     f.add_argument('--admission', type=Path, required=True)
@@ -317,6 +401,11 @@ def main(argv=None):
     c.add_argument('--digest', required=True)
     c.add_argument('--version', required=True)
     c.add_argument('--out', type=Path, required=True)
+    built = c.add_mutually_exclusive_group()
+    built.add_argument('--linux-built', type=Path,
+                       help='a linux round: the folder this run staged; accept only signatures of these files')
+    built.add_argument('--worker-built', type=Path,
+                       help='a worker round: the folder this run built and planned; accept only these programs, signed')
     args = parser.parse_args(argv)
     if args.command == 'admit':
         record = admit(args.repository, args.run, args.artifact, args.digest, args.version, args.redist_sha)
@@ -334,12 +423,18 @@ def main(argv=None):
     elif args.command == 'seal':
         seal(json.loads(args.admission.read_text(encoding='utf-8')), args.unsigned, args.signed)
     elif args.command == 'plan':
-        plan(args.root, args.files)
+        plan(args.root, args.files, args.round)
     elif args.command == 'sign-files':
         sign_files(json.loads(args.admission.read_text(encoding='utf-8')), args.unsigned, args.signed, args.signtool)
     else:
-        accept(args.run, args.artifact, args.digest, args.version, args.out,
-               repository=os.environ['GITHUB_REPOSITORY'], source=os.environ['GITHUB_SHA'])
+        record = accept(args.run, args.artifact, args.digest, args.version, args.out,
+                        repository=os.environ['GITHUB_REPOSITORY'], source=os.environ['GITHUB_SHA'])
+        if args.linux_built:
+            linux_accepted(record, args.out, args.linux_built)
+        elif args.worker_built:
+            worker_accepted(record, args.out, args.worker_built)
+        elif record.get('round', 'installer') != 'installer':
+            raise ValueError('a linux round is accepted with --linux-built and a worker round with --worker-built')
     return 0
 
 

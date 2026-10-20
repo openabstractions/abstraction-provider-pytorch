@@ -65,13 +65,12 @@ second holding the difference of their measured lease together.
 
 ## How the runtime uses it
 
-`openabstractions models host` writes the declaration, beside the model
-host's, after proving the engine with `pytorchd engine check`:
+`pytorchd declare` writes the declaration through `openabstractions provider
+add -`, after proving the engine with `pytorchd engine check`:
 
 ```
-openabstractions models host --video-kind torch --video-model hummingbird-xt-i2v ^
-  --image-model flux2-klein-4b ^
-  --torch-python <venv>\Scripts\python.exe --torch-source <HummingbirdXT>\infer
+pytorchd declare --video-model hummingbird-xt-i2v --image-model flux2-klein-4b ^
+  --python <venv>\Scripts\python.exe --source <HummingbirdXT>\infer
 ```
 
 The declaration is the native provider `pytorch`: `pytorchd serve` with
@@ -83,13 +82,12 @@ program's `abstraction.resource/hold` rules on `card:0` and on `awake`, as
 for every card provider; the provider holds the wake lease while a video or
 an image runs.
 
-`models host --state DIR` names the model host's state folder and gives this
-provider `DIR\pytorch` inside it, so an isolated runtime keeps its own
-places, GPU quarantine and engine files apart from the person's default
-folder. Without `--state` the declaration names none and `pytorchd` uses
-`<account data>\OpenAbstractions\providers\pytorch`. Record the sets in the
-folder the declaration names: `pytorchd models install --state DIR\pytorch`
-for an isolated runtime.
+`pytorchd declare --state DIR` names this provider's state folder, so an
+isolated runtime keeps its own places, GPU quarantine and engine files apart
+from the person's default folder. Without `--state` the declaration names
+none and `pytorchd` uses `<account data>\OpenAbstractions\providers\pytorch`.
+Record the sets in the folder the declaration names: `pytorchd models
+install --state DIR` for an isolated runtime.
 
 ## Setup
 
@@ -109,7 +107,7 @@ component consists of:
 - AMD's Hummingbird-XT `infer/` source at commit `929e90a2`, fetched as
   GitHub's tarball with every file's Git blob checked;
 - then `pytorchd engine check` and `pytorchd models install` for each set,
-  and the `models host` declaration above.
+  and the `pytorchd declare` registration above.
 
 `pytorchd setup install` takes the local pinned CPython folder, wheel folders,
 state folder and optional AMD source folder, makes the component under its

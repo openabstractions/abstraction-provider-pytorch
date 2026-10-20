@@ -142,6 +142,22 @@ func gibTenths(n int64) int64 { return n * (1 << 30) / 10 }
 // TorchModelSets are the reviewed PyTorch model sets, by name.
 var TorchModelSets = []TorchModelSet{HummingbirdXTI2VTorch, Flux2Klein4BTorch, Flux2Klein4BCompactTorch, ZImageTurboTorch}
 
+// TorchImageSets are the image sets the package offers, in the order its
+// models.json lists them.
+func TorchImageSets() []TorchModelSet {
+	doc, err := registration.DecodeModelOffers(imageOffersJSON)
+	if err != nil {
+		return nil
+	}
+	var out []TorchModelSet
+	for _, offer := range doc.Offers {
+		if set, ok := TorchModelSetNamed(offer.Model); ok && set.Profile == torchProfileImage {
+			out = append(out, set)
+		}
+	}
+	return out
+}
+
 // TorchModelSetNamed is the set of TorchModelSets named name.
 func TorchModelSetNamed(name string) (TorchModelSet, bool) {
 	for _, s := range TorchModelSets {
