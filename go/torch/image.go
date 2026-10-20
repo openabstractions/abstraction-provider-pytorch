@@ -297,8 +297,8 @@ func (k *torchImage) Run(ctx context.Context, model string, req wire.ImageReques
 		return imageReply(wire.ReplyOutcomeUnavailable, loadFailure(err))
 	}
 	defer release()
-	// Standby may have begun during the load: ask again before the first
-	// dispatch (RES-G5).
+	// The driver may have reset during the load: ask again before the first
+	// dispatch (RES-G4).
 	if gpu := k.host.options.GPU; gpu != nil {
 		if word := admitImageGPU(ctx, gpu, fp, emit); word != "" {
 			if errors.Is(ctx.Err(), context.Canceled) {
@@ -310,12 +310,11 @@ func (k *torchImage) Run(ctx context.Context, model string, req wire.ImageReques
 	return k.generate(ctx, running, imagePrompt(req.Prompt), width, height, fp, emit)
 }
 
-// admitImageGPU waits while the machine is in Modern Standby or the driver
-// is coming back from a reset, and returns the word that refuses the image
-// otherwise, or "" once it may run (RES-G3..RES-G5, PYTORCH-G1). The wait
-// lasts as long as the request's context: its deadline, or its cancel when
-// it has none. When the context ends, the image is refused with the guard's
-// word, gpu:standby while the PC sleeps.
+// admitImageGPU waits while the driver is coming back from a reset, and
+// returns the word that refuses the image otherwise, or "" once it may run
+// (RES-G3, RES-G4, PYTORCH-G1). The wait lasts as long as the request's
+// context: its deadline, or its cancel when it has none. When the context
+// ends, the image is refused with the guard's word, gpu:resetting.
 func admitImageGPU(ctx context.Context, gpu *gpufault.Guard, fp gpufault.Fingerprint, emit func(int64, string)) string {
 	for {
 		err := gpu.AdmitRequest(ctx, fp)
@@ -323,7 +322,7 @@ func admitImageGPU(ctx context.Context, gpu *gpufault.Guard, fp gpufault.Fingerp
 		if !errors.As(err, &refused) {
 			return ""
 		}
-		if refused.Word != gpufault.WordStandby && refused.Word != gpufault.WordResetting {
+		if refused.Word != gpufault.WordResetting {
 			return refused.Word
 		}
 		emit(0, "waiting for the GPU")

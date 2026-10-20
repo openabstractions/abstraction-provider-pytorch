@@ -190,7 +190,7 @@ Options:
 GPU faults: serve reads the Windows driver-reset and standby records and the
 engine's own device-lost line. On a reset it stops the engine and releases
 its leases, fails the running request gpu:reset and pauses an identical
-request; in Modern Standby no new load starts. It never changes the Windows
+request. GPU work runs with the display off. It never changes the Windows
 TDR settings (resource CONTRACT.md RES-G7).
 
 Rights: this provider's program needs abstraction.resource/hold on the card;

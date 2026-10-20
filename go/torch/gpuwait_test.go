@@ -2,25 +2,28 @@ package torch
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 )
 
-func standbyRig(t *testing.T) *gpuRig {
+// resettingRig is a rig whose driver reset and whose adapter is not back.
+func resettingRig(t *testing.T) *gpuRig {
 	t.Helper()
 	r := newGPURig(t)
-	r.source.events <- gpufault.Event{Kind: gpufault.StandbyEnter, Source: "Kernel-Power 506"}
+	r.mu.Lock()
+	r.probeOK = false
+	r.mu.Unlock()
+	r.source.events <- gpufault.Event{Kind: gpufault.Reset, Source: "WerKernel 1001 WATCHDOG"}
 	waitUntil(t, func() bool { return r.guard.AdmitLoad(context.Background()) != nil })
 	return r
 }
 
-// An image without a deadline waits in standby until its caller cancels,
-// with no bound of its own, and is refused gpu:standby.
+// An image without a deadline waits for the driver until its caller
+// cancels, with no bound of its own, and is refused gpu:resetting.
 func TestImageGPUWaitWithoutDeadlineEndsAtTheCallersCancel(t *testing.T) {
-	r := standbyRig(t)
+	r := resettingRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	waiting := make(chan struct{}, 1)
@@ -42,52 +45,28 @@ func TestImageGPUWaitWithoutDeadlineEndsAtTheCallersCancel(t *testing.T) {
 	default:
 	}
 	cancel()
-	if word := <-done; word != gpufault.WordStandby {
+	if word := <-done; word != gpufault.WordResetting {
 		t.Fatalf("word %q", word)
 	}
 }
 
-// expiring is a caller context with a deadline the test reaches when it
-// chooses: Err is context.DeadlineExceeded once expire runs.
-type expiring struct {
-	context.Context
-	done chan struct{}
-	once sync.Once
-}
-
-func newExpiring() *expiring {
-	return &expiring{Context: context.Background(), done: make(chan struct{})}
-}
-
-func (e *expiring) Deadline() (time.Time, bool) { return time.Now().Add(time.Hour), true }
-func (e *expiring) Done() <-chan struct{}       { return e.done }
-func (e *expiring) Err() error {
-	select {
-	case <-e.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
-	}
-}
-func (e *expiring) expire() { e.once.Do(func() { close(e.done) }) }
-
-// An image whose own deadline passes in standby is refused gpu:standby.
+// An image whose own deadline passes while the driver is away is refused
+// gpu:resetting.
 func TestImageGPUWaitEndsAtRequestDeadline(t *testing.T) {
-	r := standbyRig(t)
+	r := resettingRig(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if word := admitImageGPU(ctx, r.guard, gpufault.Fingerprint{}, func(int64, string) {}); word != gpufault.WordStandby {
+	if word := admitImageGPU(ctx, r.guard, gpufault.Fingerprint{}, func(int64, string) {}); word != gpufault.WordResetting {
 		t.Fatalf("word %q", word)
 	}
 }
 
-// An image whose standby clears before the bound proceeds.
-func TestImageGPUWaitProceedsAfterWake(t *testing.T) {
-	r := standbyRig(t)
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		r.source.events <- gpufault.Event{Kind: gpufault.StandbyExit, Source: "Kernel-Power 507"}
-	}()
+// An image whose adapter comes back before the bound proceeds.
+func TestImageGPUWaitProceedsAfterTheAdapterIsBack(t *testing.T) {
+	r := resettingRig(t)
+	r.mu.Lock()
+	r.probeOK = true
+	r.mu.Unlock()
 	if word := admitImageGPU(context.Background(), r.guard, gpufault.Fingerprint{}, func(int64, string) {}); word != "" {
 		t.Fatalf("word %q", word)
 	}
