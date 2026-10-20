@@ -12,7 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	res "github.com/openabstractions/abstraction-resource/go/client"
+	res "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 )
 
@@ -192,14 +192,35 @@ func newFakeLeases() *fakeLeases {
 		live: map[string]bool{}, bindings: map[string]int{}, pending: make(chan res.YieldRequest, 4)}
 }
 
-func (f *fakeLeases) BindProcess(lease string, pid int) (res.ProcessBindResult, error) {
+// client serves f through the generated dispatcher, each call under its
+// own call context.
+func (f *fakeLeases) client() *res.LeasesClient {
+	return res.NewLeasesClient(&res.LeasesDispatcher{HandlerFor: func(ctx context.Context) res.Leases { return fakeCall{fakeLeases: f, ctx: ctx} }})
+}
+
+// fakeCall is one call to f; the methods the holder never calls stay nil.
+type fakeCall struct {
+	res.Leases
+	*fakeLeases
+	ctx context.Context
+}
+
+func leaseChanged(applied bool) res.LeaseChangeResult {
+	return res.LeaseChangeResult{Outcome: res.ResourceCallOutcomeOk, Change: &res.LeaseChange{Applied: applied}}
+}
+
+func (fakeCall) AcquireRequest(string, string, int64, int64) (res.AcquireResult, error) {
+	return res.AcquireResult{}, &res.ServiceError{Code: res.ServiceErrorCodeUnknownMethod}
+}
+
+func (f fakeCall) BindProcess(lease string, pid int64) (res.ProcessBindResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.bindings[lease] = pid
+	f.bindings[lease] = int(pid)
 	return res.ProcessBindResult{Outcome: f.bindOutcome}, nil
 }
 
-func (f *fakeLeases) Acquire(resource string, amount int64, wait time.Duration) (res.AcquireResult, error) {
+func (f fakeCall) Acquire(resource string, amount int64, _ int64) (res.AcquireResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -227,22 +248,24 @@ func (f *fakeLeases) Acquire(resource string, amount int64, wait time.Duration) 
 	}
 	f.amounts[id] = amount
 	f.grants = append(f.grants, amount)
+	now := time.Now().UTC()
 	return res.AcquireResult{Outcome: res.AcquireOutcomeAcquired,
-		Lease: &res.Lease{ID: id, Resource: resource, Amount: amount}, Asked: []res.YieldRecord{}}, nil
+		Lease: &res.Lease{ID: id, Resource: resource, Amount: amount, Since: now.Format(time.RFC3339Nano),
+			RenewBy: now.Add(time.Minute).Format(time.RFC3339Nano)}, Asked: []res.YieldRecord{}}, nil
 }
 
-func (f *fakeLeases) Renew(lease string) (res.LeaseChange, error) {
+func (f fakeCall) Renew(lease string) (res.LeaseChangeResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.renews++
-	return res.LeaseChange{Applied: f.live[lease]}, nil
+	return leaseChanged(f.live[lease]), nil
 }
 
-func (*fakeLeases) Label(string, string) (res.LeaseChange, error) {
-	return res.LeaseChange{Applied: true}, nil
+func (fakeCall) Label(string, string) (res.LeaseChangeResult, error) {
+	return leaseChanged(true), nil
 }
 
-func (f *fakeLeases) Release(lease string) (res.LeaseChange, error) {
+func (f fakeCall) Release(lease string) (res.LeaseChangeResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.beforeRelease != nil {
@@ -252,28 +275,31 @@ func (f *fakeLeases) Release(lease string) (res.LeaseChange, error) {
 	f.events = append(f.events, "release:"+lease)
 	applied := f.live[lease]
 	delete(f.live, lease)
-	return res.LeaseChange{Applied: applied}, nil
+	return leaseChanged(applied), nil
 }
 
-func (f *fakeLeases) Observe(ctx context.Context, cursor string, wait time.Duration) (res.YieldPage, error) {
-	timer := time.NewTimer(wait)
+func (f fakeCall) Observe(cursor string, waitMs int64) (res.ObserveResult, error) {
+	timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
 	defer timer.Stop()
+	page := func(requests []res.YieldRequest, next string) res.ObserveResult {
+		return res.ObserveResult{Outcome: res.ResourceCallOutcomeOk, Page: &res.YieldPage{Requests: requests, Next: next}}
+	}
 	select {
 	case request := <-f.pending:
-		return res.YieldPage{Requests: []res.YieldRequest{request}, Next: request.ID}, nil
+		return page([]res.YieldRequest{request}, request.ID), nil
 	case <-timer.C:
-		return res.YieldPage{Requests: []res.YieldRequest{}, Next: cursor}, nil
-	case <-ctx.Done():
-		return res.YieldPage{Requests: []res.YieldRequest{}, Next: cursor}, ctx.Err()
+		return page([]res.YieldRequest{}, cursor), nil
+	case <-f.ctx.Done():
+		return res.ObserveResult{}, f.ctx.Err()
 	}
 }
 
-func (f *fakeLeases) Answer(ctx context.Context, request string, answer res.YieldAnswer, reason string) (res.AnswerResult, error) {
+func (f fakeCall) Answer(request string, answer res.YieldAnswer, reason string) (res.AnswerCallResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.answered = append(f.answered, request+"="+answer.String())
 	f.events = append(f.events, "answer:"+request)
-	return res.AnswerResult{Recorded: true}, nil
+	return res.AnswerCallResult{Outcome: res.ResourceCallOutcomeOk, Answer: &res.AnswerResult{Recorded: true}}, nil
 }
 
 func (f *fakeLeases) counts() (acquires int, released []string, answered []string) {

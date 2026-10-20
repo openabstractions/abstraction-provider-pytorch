@@ -3,6 +3,7 @@ package torch
 import (
 	"context"
 
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -62,14 +63,18 @@ func ProviderConfig(h *Host, report func(error)) inference.Config {
 // leaf: calls admitted here use the local engine directly and refuse another
 // native or remote OA delegation.
 func Listen(provider *inference.Provider, runtimePrograms ...string) (*ServiceHost, error) {
-	return inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionLocal, runtimePrograms...)
+	return inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionThisComputer, runtimePrograms...)
 }
 
-// ImageOutputLimit is the bound of one published image: 20 MiB, for an image
-// of any type; no other profile's output is published here.
+// imageOutputBytes is the caller's share of the request table, the bound
+// the runtime asks one generated image to fit.
+var imageOutputBytes = listen.NewRequestTable().CallerShareBytes()
+
+// ImageOutputLimit is the bound of one published image: the caller's share,
+// for an image of any type; no other profile's output is published here.
 func ImageOutputLimit(profile, media string) (int64, bool) {
 	if profile == "image" && media == "image/*" {
-		return 20 << 20, true
+		return imageOutputBytes, true
 	}
 	return 0, false
 }

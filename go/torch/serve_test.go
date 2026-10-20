@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	storage "github.com/openabstractions/abstraction-storage/go"
@@ -14,13 +15,14 @@ import (
 // PYTORCH-T11: the served configuration gives the inference provider the
 // image engine for exactly its router host, Admit lets the image model
 // through without loading anything (the image set loads under the holder
-// when it runs), and the published bound is 20 MiB for images alone.
+// when it runs), and the published bound is the caller's share for images
+// alone.
 func TestTheServedConfigurationCarriesTheImageEngine(t *testing.T) {
 	state := t.TempDir()
 	set := Flux2Klein4BTorch
 	engine := &TorchEngine{Python: filepath.Join(state, "venv", "Scripts", "python.exe"), Set: set,
 		Places: TorchModelPlaces(state, set), ModelRecord: TorchModelRecord(state, set), State: filepath.Join(state, "torch")}
-	h, err := New(Options{Leases: newFakeLeases(), Idle: time.Hour, Image: &ImageOptions{Torch: engine}})
+	h, err := New(Options{Leases: newFakeLeases().client(), Idle: time.Hour, Image: &ImageOptions{Torch: engine}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func TestTheServedConfigurationCarriesTheImageEngine(t *testing.T) {
 	if word, ok := Admit(h)(context.Background(), route, "tiny"); ok || word != "model:undeclared" {
 		t.Fatalf("admit of another model %q %v", word, ok)
 	}
-	if limit, ok := ImageOutputLimit("image", "image/*"); !ok || limit != 20<<20 {
+	if limit, ok := ImageOutputLimit("image", "image/*"); !ok || limit != listen.NewRequestTable().CallerShareBytes() {
 		t.Fatalf("image limit %d %v", limit, ok)
 	}
 	if _, ok := ImageOutputLimit("speech", "audio/wav"); ok {
@@ -62,7 +64,7 @@ func TestTheServedProviderRoutesItsImageSet(t *testing.T) {
 	engine := &TorchEngine{Python: filepath.Join(state, "venv", "Scripts", "python.exe"), Set: set,
 		Places: TorchModelPlaces(state, set), ModelRecord: TorchModelRecord(state, set), State: filepath.Join(state, "torch")}
 	leases := newFakeLeases()
-	h, err := New(Options{Leases: leases, Idle: time.Hour, Image: &ImageOptions{Torch: engine}})
+	h, err := New(Options{Leases: leases.client(), Idle: time.Hour, Image: &ImageOptions{Torch: engine}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +87,7 @@ func TestTheServedProviderRoutesTheImageSetBesideTheVideoSet(t *testing.T) {
 		Places: TorchModelPlaces(state, video), ModelRecord: TorchModelRecord(state, video), State: filepath.Join(state, "torch"),
 		Beside: &TorchSetPlace{Set: image, Places: TorchModelPlaces(state, image), ModelRecord: TorchModelRecord(state, image)}}
 	leases := newFakeLeases()
-	h, err := New(Options{Leases: leases, Idle: time.Hour, Video: &VideoOptions{Torch: engine, Store: store}, Image: &ImageOptions{}})
+	h, err := New(Options{Leases: leases.client(), Idle: time.Hour, Video: &VideoOptions{Torch: engine, Store: store}, Image: &ImageOptions{}})
 	if err != nil {
 		t.Fatal(err)
 	}

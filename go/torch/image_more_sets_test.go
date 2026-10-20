@@ -13,7 +13,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	res "github.com/openabstractions/abstraction-resource/go/client"
+	res "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/holder"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	"github.com/openabstractions/abstraction-resource/go/service"
@@ -33,15 +33,15 @@ func (s *standInSet) Stop() bool                  { s.mu.Lock(); defer s.mu.Unlo
 var moreSetsEndpoints atomic.Uint64
 
 // moreSetsLeases is the real resource service with a stand-in memory of
-// capacity bytes, served on a test endpoint, and a client of it.
-func moreSetsLeases(t *testing.T, capacity int64) *res.Client {
+// capacity bytes, served on a test endpoint, and its lease and table clients.
+func moreSetsLeases(t *testing.T, capacity int64) (*res.LeasesClient, *res.TableClient) {
 	t.Helper()
 	in := instrument.NewFixed()
 	in.Set(instrument.Memory, instrument.FixedResource{Capacity: capacity})
 	table := service.NewTable(in, nil, time.Nanosecond)
 	permit := func(context.Context, *identity.Peer, string, string) error { return nil }
 	standing := func(context.Context, service.Subject, string, string) error { return nil }
-	book, err := service.OpenBook(service.BookOptions{Table: table, Hold: permit, Yield: func(context.Context, string) error { return nil }, Standing: standing, Settle: time.Second})
+	book, err := service.OpenBook(service.BookOptions{Table: table, Hold: permit, Standing: standing, Settle: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func moreSetsLeases(t *testing.T, capacity int64) *res.Client {
 	done := make(chan error, 1)
 	go func() { done <- host.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); host.Close(); <-done })
-	return res.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	return res.NewLeasesClient(listen.FrameClient{Endpoint: endpoint}), res.NewTableClient(listen.FrameClient{Endpoint: endpoint})
 }
 
 // An image-only engine with More sets keeps no count of its own: through
@@ -87,8 +87,8 @@ func TestMoreSetsLoadWhileMemoryAllowsAndIdleSetGivesWay(t *testing.T) {
 	engine := &TorchEngine{Python: filepath.Join(state, "venv", "Scripts", "python.exe"), Set: compact,
 		Places: TorchModelPlaces(state, compact), ModelRecord: TorchModelRecord(state, compact), State: filepath.Join(state, "torch"),
 		More: []TorchSetPlace{place(full), place(zimage), place(fourth)}}
-	leases := moreSetsLeases(t, 3*gib)
-	h, err := New(Options{Leases: leases, Resource: instrument.Memory, Idle: time.Hour,
+	leases, table := moreSetsLeases(t, 3*gib)
+	h, err := New(Options{Leases: leases, Table: table, Resource: instrument.Memory, Idle: time.Hour,
 		Image: &ImageOptions{Torch: engine}, OnError: func(err error) { t.Log(err) }})
 	if err != nil {
 		t.Fatal(err)

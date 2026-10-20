@@ -58,7 +58,7 @@ func (m *ModelMemory) lendPackaged(ctx context.Context, t *torchProcess, f Video
 // sections: it reads the held plain file through a handle, so that file
 // stays and no package of it is built (provider kit INF-MP16, INF-MP17).
 func (e TorchEngine) recordHandleReads(sp TorchSetPlace, finals []string) {
-	if e.Memory != nil || e.Packages == nil || len(finals) != len(sp.Set.Files) {
+	if e.Memory.sections() || e.Packages == nil || len(finals) != len(sp.Set.Files) {
 		return
 	}
 	for i, f := range sp.Set.Files {

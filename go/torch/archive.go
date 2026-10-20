@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
 	storage "github.com/openabstractions/abstraction-storage/go"
@@ -73,14 +74,14 @@ func (h *heldModels) placedAt(i int) string {
 // the provider has one and lends sections to a sandboxed engine, the only
 // way an archived file reaches the engine (never a path, never in place).
 func (e TorchEngine) archiveServes() bool {
-	return e.Archive != nil && e.Memory != nil && e.Sandbox != ""
+	return e.Archive != nil && e.Memory.sections() && e.Sandbox != ""
 }
 
 // packagesServe reports whether a set's file may come from its admitted
 // package in OA's model store: the provider loads through the store and
 // lends to a sandboxed engine, the only way a package reaches it.
 func (e TorchEngine) packagesServe() bool {
-	return e.Memory != nil && e.Packages != nil && e.Sandbox != ""
+	return e.Memory.sections() && e.Packages != nil && e.Sandbox != ""
 }
 
 // elsewhereServes reports whether a file missing where it was placed may
@@ -101,6 +102,7 @@ func (e TorchEngine) holdModels(ctx context.Context, sp TorchSetPlace, tell bool
 	if err == nil {
 		hold, holdErr := e.Files.LaunchPlaced(ctx, sp.Set.Name, models, sp.ModelRecord)
 		if holdErr == nil {
+			e.markWhenDisproved(ctx, sp, hold)
 			e.recordHandleReads(sp, hold.Paths())
 			return &heldModels{holds: []*programfiles.Hold{hold}, finals: hold.Paths(), refs: make([]storage.Ref, len(models))}, nil
 		}
@@ -121,9 +123,10 @@ func (e TorchEngine) holdModels(ctx context.Context, sp TorchSetPlace, tell bool
 		packaged: make([]bool, len(sp.Set.Files)), placed: make([]string, len(sp.Set.Files))}
 	for i, f := range sp.Set.Files {
 		if p := where[f.Name]; p != "" {
-			placed := []programfiles.Placed{{Path: p, Size: f.Size, SHA256: f.SHA256, Owners: modelOwners(sp, f)}}
+			placed := []programfiles.Placed{{Path: p, Size: f.Size, SHA256: f.SHA256, Owners: modelOwners(sp, f), Alongside: true}}
 			hold, holdErr := e.Files.LaunchPlaced(ctx, sp.Set.Name+" "+f.Role, placed, sp.ModelRecord+"."+f.Role)
 			if holdErr == nil {
+				e.markWhenDisproved(ctx, sp, hold)
 				h.holds = append(h.holds, hold)
 				h.finals[i] = hold.Paths()[0]
 				continue
@@ -164,6 +167,24 @@ func (e TorchEngine) holdModels(ctx context.Context, sp TorchSetPlace, tell bool
 		log.Printf("pytorch: %s %s is filled from the archive", sp.Set.Name, f.Role)
 	}
 	return h, nil
+}
+
+// markWhenDisproved marks sp not installed when the proof alongside hold's
+// load finds a file other than the pinned one, as a refused load does, so
+// the set's next request is refused before any lease until models install
+// or check proves it again. A proof that stops without a verdict marks
+// nothing. The proof outlives the load's call and carries no caller.
+func (e TorchEngine) markWhenDisproved(ctx context.Context, sp TorchSetPlace, hold *programfiles.Hold) {
+	if !hold.Proving() {
+		return
+	}
+	go func() {
+		err := hold.Proved(identity.WithoutCallPeer(context.WithoutCancel(ctx)))
+		var mismatch *programfiles.MismatchError
+		if errors.As(err, &mismatch) {
+			markUnproven(sp.Places, err, e.report)
+		}
+	}()
 }
 
 // modelOwners are the owners the places record names for f, or none.
@@ -257,4 +278,20 @@ func (e TorchEngine) tellLeft(sp TorchSetPlace) {
 				sp.Set.Name, f.Role)
 		}
 	}
+}
+
+// provedPlaced holds placed files as LaunchPlaced does and waits for a
+// proof that runs alongside, for the engine's own program files, which run
+// as code.
+func provedPlaced(ctx context.Context, files *programfiles.Verifier, name string, placed []programfiles.Placed, record string) (*programfiles.Hold, error) {
+	hold, err := files.LaunchPlaced(ctx, name, placed, record)
+	if err != nil {
+		return nil, err
+	}
+	if err := hold.Proved(ctx); err != nil {
+		//unchecked: the proof's error is the refusal; a failed close leaves only read-shared handles
+		hold.Release()
+		return nil, err
+	}
+	return hold, nil
 }

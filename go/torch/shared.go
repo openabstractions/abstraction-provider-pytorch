@@ -11,8 +11,8 @@ import (
 )
 
 // torchShared is the one OA PyTorch engine process the PyTorch kinds share:
-// a video set, an image set, or both resident in one process, as MuseTree's
-// engine holds FLUX.2 [klein] and Hummingbird-XT (PYTORCH-T10).
+// a video set, an image set, or both resident in one process, as a desktop
+// image app's engine holds FLUX.2 [klein] and Hummingbird-XT (PYTORCH-T10).
 //
 // Each set is its own holder component with its own lease. The set that
 // starts the process holds its own measured lease, and its process is
@@ -432,6 +432,14 @@ func (s *torchShared) hold(ctx context.Context) (release func(), err error) {
 // acquire loads name under its lease and then holds the operation slot for
 // one job on it. A set that left the process between its load and the job's
 // hold (the process exited or was replaced) is loaded again.
+// holds reports whether the running engine has set name loaded.
+func (s *torchShared) holds(name string) bool {
+	s.mu.Lock()
+	running := s.running
+	s.mu.Unlock()
+	return running != nil && !running.exited() && running.conn.loaded(name)
+}
+
 func (s *torchShared) acquire(ctx context.Context, name string) (*torchProcess, func(), error) {
 	for attempt := 0; ; attempt++ {
 		running, err := s.ensure(ctx, name)

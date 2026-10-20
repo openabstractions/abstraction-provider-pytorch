@@ -1,10 +1,10 @@
-package main
+package pytorchd
 
 import (
 	"os"
 	"testing"
 
-	"github.com/openabstractions/abstraction-provider-pytorch/go/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs this package's tests with the person's per-user folders

@@ -24,7 +24,7 @@ import (
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
 	"github.com/openabstractions/abstraction-provider-kit/go/videoenc"
-	res "github.com/openabstractions/abstraction-resource/go/client"
+	res "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	router "github.com/openabstractions/abstraction-router/go"
 )
@@ -81,7 +81,7 @@ func (f *torchFixture) imageHost(t *testing.T, leases *fakeLeases, adjust func(*
 	engine := f.engine
 	engine.Set, engine.Options, engine.Places, engine.ModelRecord = sp.Set, nil, sp.Places, sp.ModelRecord
 	engine.Source = ""
-	options := Options{Leases: leases, Idle: time.Hour, Renew: 50 * time.Millisecond, Wait: time.Second,
+	options := Options{Leases: leases.client(), Idle: time.Hour, Renew: 50 * time.Millisecond, Wait: time.Second,
 		Image: &ImageOptions{Torch: &engine}}
 	if adjust != nil {
 		adjust(&options)

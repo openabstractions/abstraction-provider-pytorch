@@ -1,4 +1,4 @@
-package main
+package pytorchd
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	resource "github.com/openabstractions/abstraction-resource/go/client"
+	resource "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/holder"
 )
 
@@ -122,32 +122,35 @@ func TestServeHostShutdownReportsConfirmation(t *testing.T) {
 }
 
 type unusedServeGrant struct {
-	serveLeaseService
+	resource.Leases
 	releaseErr error
 	applied    bool
 	releases   int
 }
 
-func (*unusedServeGrant) Acquire(string, int64, time.Duration) (resource.AcquireResult, error) {
+func (*unusedServeGrant) Acquire(string, int64, int64) (resource.AcquireResult, error) {
 	return resource.AcquireResult{Outcome: resource.AcquireOutcomeAcquired, Lease: &resource.Lease{ID: "fixture-grant"}}, nil
 }
 
-func (s *unusedServeGrant) Release(id string) (resource.LeaseChange, error) {
+func (s *unusedServeGrant) Release(id string) (resource.LeaseChangeResult, error) {
 	if id != "fixture-grant" {
-		return resource.LeaseChange{}, fmt.Errorf("unexpected grant %q", id)
+		return resource.LeaseChangeResult{}, fmt.Errorf("unexpected grant %q", id)
 	}
 	s.releases++
 	if s.releaseErr == nil && s.applied {
-		return resource.LeaseChange{Applied: true, Lease: &resource.Lease{ID: id}}, nil
+		return resource.LeaseChangeResult{Outcome: resource.ResourceCallOutcomeOk, Change: &resource.LeaseChange{Applied: true, Lease: &resource.Lease{ID: id}}}, nil
 	}
-	return resource.LeaseChange{}, s.releaseErr
+	if s.releaseErr != nil {
+		return resource.LeaseChangeResult{}, s.releaseErr
+	}
+	return resource.LeaseChangeResult{Outcome: resource.ResourceCallOutcomeOk, Change: &resource.LeaseChange{}}, nil
 }
 
 func TestServeHostShutdownTracksAnUnusedGrant(t *testing.T) {
 	ctx := t.Context()
 	releaseErr := errors.New("fixture release unavailable")
 	service := &unusedServeGrant{releaseErr: releaseErr}
-	leases := &serveLeases{serveLeaseService: service}
+	leases := &serveLeases{Leases: service}
 	h, err := holder.New(holder.Options{Leases: leases, Resource: "memory"})
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +185,7 @@ func TestServeHostShutdownTracksAnUnusedGrant(t *testing.T) {
 	}
 	service.applied = true
 	change, err := leases.Release("fixture-grant")
-	if err != nil || !change.Applied {
+	if err != nil || change.Change == nil || !change.Change.Applied {
 		t.Fatalf("the caller did not receive the applied reply: %+v, %v", change, err)
 	}
 	if err := shutdown(); err != nil || service.releases != 4 {

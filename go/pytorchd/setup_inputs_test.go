@@ -1,4 +1,4 @@
-package main
+package pytorchd
 
 import (
 	"bytes"
@@ -26,7 +26,7 @@ func TestSetupInputsDispatchIsReadOnlyAndReturnsOwnerManifest(t *testing.T) {
 		return want, nil
 	}
 	var out, failure bytes.Buffer
-	if code := runSetup([]string{"inputs", "--python-home", "input-python", "--wheels", "input-wheels", "--source", "input-source"}, &out, &failure); code != 0 {
+	if code := runSetup(t.Context(), []string{"inputs", "--python-home", "input-python", "--wheels", "input-wheels", "--source", "input-source"}, &out, &failure); code != 0 {
 		t.Fatalf("inputs = %d: %s", code, failure.String())
 	}
 	var got programfiles.Manifest
@@ -37,7 +37,7 @@ func TestSetupInputsDispatchIsReadOnlyAndReturnsOwnerManifest(t *testing.T) {
 	for _, flags := range [][]string{{"--root", root}, {"--state", root}, {"--no-compile"}, {"--root="}, {"--state="}, {"--no-compile=false"}, {"--expected-root-key", "key"}, {"--expected-root-key="}} {
 		out.Reset()
 		failure.Reset()
-		if code := runSetup(append([]string{"inputs"}, flags...), &out, &failure); code != 2 {
+		if code := runSetup(t.Context(), append([]string{"inputs"}, flags...), &out, &failure); code != 2 {
 			t.Fatalf("component flags were accepted by inputs: %d, %s", code, failure.String())
 		}
 	}
@@ -52,7 +52,7 @@ func TestSetupInputsDispatchIsReadOnlyAndReturnsOwnerManifest(t *testing.T) {
 	}
 	out.Reset()
 	failure.Reset()
-	if code := runSetup([]string{"inputs"}, &out, &failure); code != 1 || out.Len() != 0 {
+	if code := runSetup(t.Context(), []string{"inputs"}, &out, &failure); code != 1 || out.Len() != 0 {
 		t.Fatalf("refused pins emitted a manifest: %d, %s", code, out.String())
 	}
 }

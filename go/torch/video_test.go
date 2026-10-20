@@ -34,7 +34,7 @@ import (
 	logging "github.com/openabstractions/abstraction-logging/go"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
-	"github.com/openabstractions/abstraction-provider-pytorch/go/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	storage "github.com/openabstractions/abstraction-storage/go"
 )
@@ -291,7 +291,7 @@ func write(t *testing.T, path string, data []byte) {
 
 func (f *torchFixture) options(leases *fakeLeases) Options {
 	engine := f.engine
-	return Options{Leases: leases, Idle: time.Hour, Renew: 50 * time.Millisecond, Wait: time.Second,
+	return Options{Leases: leases.client(), Idle: time.Hour, Renew: 50 * time.Millisecond, Wait: time.Second,
 		Video: &VideoOptions{Torch: &engine, Store: f.store}}
 }
 
@@ -343,7 +343,9 @@ func (f *torchFixture) request(t *testing.T, id string) wire.VideoRequest {
 		DurationMs: 1000, ImageDigest: digest, ImageMediaType: "image/png"}
 }
 
-// records are the stand-in engine's records of its loads and jobs.
+// records are the stand-in engine's records of its loads and jobs: each
+// whole line it wrote. A line the engine is still writing has no newline
+// yet and is left for a later read.
 func (f *torchFixture) records(t *testing.T) []map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(f.record)
@@ -353,8 +355,12 @@ func (f *torchFixture) records(t *testing.T) []map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
+	whole := strings.TrimSpace(string(raw[:bytes.LastIndexByte(raw, '\n')+1]))
+	if whole == "" {
+		return nil
+	}
 	var out []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for _, line := range strings.Split(whole, "\n") {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			t.Fatal(err)

@@ -125,6 +125,9 @@ type ComponentInstall struct {
 	// Only tests set them.
 	runtime torchRuntime
 	lock    []byte
+	// programDir is the folder the engine package installed pytorchd and
+	// the C++ runtime file into; empty reads pytorchd's own folder.
+	programDir string
 }
 
 // lockMarker records in the venv which lock it holds, so an update with
@@ -229,6 +232,13 @@ func InstallComponent(ctx context.Context, o ComponentInstall) error {
 		say("installed %d distributions of the lock into %s, every file checked against its RECORD", len(entries), o.sitePackages())
 	} else {
 		say("the venv already holds this lock")
+	}
+	placed, err := o.installSupplement()
+	if err != nil {
+		return err
+	}
+	if placed != "" {
+		say("%s", placed)
 	}
 	for _, d := range sandboxFolders(o.State) {
 		if err := os.MkdirAll(d, 0o700); err != nil {

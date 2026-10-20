@@ -93,6 +93,10 @@ type torchRuntime struct {
 	// (INF-EL3); empty for a stack with no ROCm libraries.
 	Libraries    string
 	TargetFamily string
+	// Supplement is the Microsoft C++ runtime file torch's libraries load
+	// and the wheels lack, a slash path below SitePackages with its pin. The
+	// package's inputs carry it and Setup places it beside torch's DLLs.
+	Supplement programfiles.File
 }
 
 // reviewedTorchRuntime is the stack of
@@ -121,7 +125,15 @@ var reviewedTorchRuntime = torchRuntime{
 	SitePackages:  "Lib/site-packages",
 	Libraries:     "Lib/site-packages/_rocm_sdk_libraries_gfx1151/bin",
 	TargetFamily:  "gfx1151",
+	Supplement:    torchMSVCP140,
 }
+
+// torchMSVCP140 is msvcp140.dll of the Microsoft Visual C++ 2015-2026
+// Redistributable 14.51.36231 (Microsoft.VC145.CRT), the copy the llama.cpp
+// package carries. c10.dll and torch_cpu.dll import it; python.org's
+// interpreter folder supplies vcruntime140.dll and vcruntime140_1.dll.
+var torchMSVCP140 = programfiles.File{Path: "torch/lib/msvcp140.dll", Size: 643512,
+	SHA256: "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"}
 
 // TargetFamily is the graphics family the reviewed PyTorch stack is built
 // for: a computer whose graphics lack it gets no PyTorch launch.
@@ -168,6 +180,9 @@ type TorchEngine struct {
 	State string
 	// Files proves and holds the engine's files and the model files.
 	Files *programfiles.Verifier
+	// Disproved, when set, hears the path and pinned SHA-256 of a model file whose bytes did
+	// not match its digest at a load, for the inventory to hash it again.
+	Disproved func(path, digest string)
 	// Ready bounds a load; zero reads DefaultVideoReady.
 	Ready time.Duration
 	// Logger is this provider's own logger. Each line the engine writes on
@@ -382,6 +397,13 @@ func (e TorchEngine) engineFiles() ([]engineFile, error) {
 		out = append(out, engineFile{placed: programfiles.Placed{Path: filepath.Join(home, filepath.FromSlash(f.Path)), Size: f.Size,
 			SHA256: f.SHA256, Owners: owners}})
 	}
+	// The package declares the C++ runtime file beside torch's DLLs: the
+	// launch proof holds it with the rest, and a venv without it does not
+	// start until Setup places it.
+	if f := e.runtime.Supplement; f.Path != "" {
+		p := filepath.Join(e.venv(), filepath.FromSlash(e.runtime.SitePackages), filepath.FromSlash(f.Path))
+		out = append(out, engineFile{placed: programfiles.Placed{Path: p, Size: f.Size, SHA256: f.SHA256, Owners: owners}})
+	}
 	script := e.script
 	if script == nil {
 		script = torchEngineScript
@@ -560,7 +582,7 @@ func modelPlaced(sp TorchSetPlace) ([]programfiles.Placed, error) {
 	}
 	out := make([]programfiles.Placed, 0, len(sp.Set.Files))
 	for _, f := range sp.Set.Files {
-		out = append(out, programfiles.Placed{Path: where[f.Name], Size: f.Size, SHA256: f.SHA256, Owners: owners[f.Name]})
+		out = append(out, programfiles.Placed{Path: where[f.Name], Size: f.Size, SHA256: f.SHA256, Owners: owners[f.Name], Alongside: true})
 	}
 	return out, nil
 }
@@ -823,6 +845,9 @@ type torchProcess struct {
 	mu sync.Mutex
 	// holds are each set's held model files, by set name.
 	holds map[string]*heldModels
+	// proofs are each set's held model files, the launch's first set
+	// included, whose proofs a finished job waits for.
+	proofs map[string]*heldModels
 	// pending are the model files each loading set's engine may still ask
 	// for, by set name and role (KIT-MB4).
 	pending map[string]map[string]pendingLend
@@ -847,6 +872,7 @@ func (t *torchProcess) keep(set string, hold *heldModels) bool {
 		return false
 	}
 	t.holds[set] = hold
+	t.proofs[set] = hold
 	return true
 }
 
@@ -917,7 +943,7 @@ func (e TorchEngine) start(ctx context.Context, sp TorchSetPlace) (*torchProcess
 	if err := sandbox.CheckLocalPlacement(work); err != nil {
 		return nil, refuse(Unavailable, "the engine's working folder: %v", err)
 	}
-	engineHold, err := e.Files.LaunchPlaced(ctx, "the PyTorch engine", placedOf(files), e.engineRecord())
+	engineHold, err := provedPlaced(ctx, e.Files, "the PyTorch engine", placedOf(files), e.engineRecord())
 	if err != nil {
 		return nil, refuse(NoEngine, "the Diffusers interpreter, engine or source files: %v", err)
 	}
@@ -957,7 +983,7 @@ func (e TorchEngine) start(ctx context.Context, sp TorchSetPlace) (*torchProcess
 		return err
 	}
 	t := &torchProcess{engine: e, files: files, finals: finals, fixes: fixes, site: site, holds: map[string]*heldModels{},
-		contained: launch != nil}
+		proofs: map[string]*heldModels{sp.Set.Name: modelHold}, contained: launch != nil}
 	var container string
 	if launch != nil {
 		container = launch.SID

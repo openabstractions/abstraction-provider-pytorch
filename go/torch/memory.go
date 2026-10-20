@@ -10,6 +10,7 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/modelbytes"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
 	storage "github.com/openabstractions/abstraction-storage/go"
+	lend2 "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend2"
 )
 
 // ModelMemory lends each model file to an engine in its sandbox as a sealed
@@ -25,9 +26,22 @@ type ModelMemory struct {
 	// section is charged to, and returns its release, which the kit calls
 	// once when the section is freed. nil counts nothing.
 	Hold func(n int64) (release func(), err error)
+	// Lender is model residency's lend@2 client, asked for each file by
+	// its digest; nil borrows nothing.
+	Lender lend2.Lending
+	// FileOnly makes no section of this provider's own: a file the lender
+	// does not lend reaches the engine as its file's handle. A machine
+	// with a discrete card borrows this way.
+	FileOnly bool
 
 	mu      sync.Mutex
 	section *sectionFlight
+	// damaged are the digests whose loan the lender ended as damaged:
+	// this provider reads them itself from then on.
+	damaged map[string]bool
+	// checked are the digests handed to the damage report once for a
+	// release before the lender's proof ended.
+	checked map[string]bool
 }
 
 // sectionFlight owns the next fill until the engine's loan is ended. A
@@ -128,9 +142,55 @@ func (t *torchProcess) answerNeed(set, role string) {
 	t.conn.send(answer, nil)
 }
 
-// lend fills f's section from the held file final within ctx, lends it and
-// a lease pipe end to the running engine, and returns the URI the engine maps.
+// lend lends f to the running engine and returns the URI the engine maps:
+// the memory model residency already holds for it when the lender lends
+// it, else a section filled from its package or from the held file final
+// within ctx, with a lease pipe end.
 func (m *ModelMemory) lend(ctx context.Context, t *torchProcess, f VideoModelFile, final string) (string, error) {
+	var dup func(h uintptr, access uint32) (uintptr, error)
+	var exited <-chan struct{}
+	if t.process != nil && t.process.owned != nil && t.conn != nil {
+		owned, pid := t.process.owned, t.conn.pid
+		dup = func(h uintptr, access uint32) (uintptr, error) { return owned.LendHandle(h, access, pid) }
+		exited = t.process.exited
+	}
+	lost := func(stop bool) { t.lenderDamaged(f, final, stop) }
+	return m.borrowOr(ctx, f, dup, exited, lost, func() (string, error) {
+		if m.FileOnly {
+			return t.lendFile(f, final)
+		}
+		return m.lendOwn(ctx, t, f, final)
+	})
+}
+
+// sections reports whether m fills sections of its own: the archive and
+// packages reach the engine only through one.
+func (m *ModelMemory) sections() bool { return m != nil && !m.FileOnly }
+
+// borrowOr lends f through dup from model residency's loan, and calls own
+// when nothing is lent: no lender, a refusal, a lender that ended or does
+// not answer. Only the end of ctx stops the load. lost hears the lender's
+// later notice, as borrowTo tells.
+func (m *ModelMemory) borrowOr(ctx context.Context, f VideoModelFile, dup func(h uintptr, access uint32) (uintptr, error), exited <-chan struct{}, lost func(stop bool), own func() (string, error)) (string, error) {
+	if dup != nil {
+		uri, err := m.borrowTo(ctx, f, dup, exited, lost)
+		if err == nil {
+			return uri, nil
+		}
+		if stopped := ctx.Err(); stopped != nil {
+			return "", stopped
+		}
+		if !errors.Is(err, errNoBorrow) {
+			log.Printf("pytorch: %s is read by this provider: model residency did not lend it: %v", f.Name, err)
+		}
+	}
+	return own()
+}
+
+// lendOwn fills f's section from its package or from the held file final
+// within ctx, lends it and a lease pipe end to the running engine, and
+// returns the URI the engine maps.
+func (m *ModelMemory) lendOwn(ctx context.Context, t *torchProcess, f VideoModelFile, final string) (string, error) {
 	if uri, err := m.lendPackaged(ctx, t, f); err == nil {
 		return uri, nil
 	} else if sectionLoadInterrupted(err) {

@@ -15,7 +15,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/rgbpng"
-	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
+	"github.com/openabstractions/abstraction-provider-kit/go/videoparams"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 )
 
@@ -203,7 +203,7 @@ func (k *torchImage) Unsupported(req wire.ImageRequest) string {
 	if len(req.RequiredExtensions) > 0 {
 		return "extension:" + req.RequiredExtensions[0]
 	}
-	if len(req.Prompt) > sdcpp.MaxPromptBytes || sdcpp.CheckPrompt(imagePrompt(req.Prompt)) != nil {
+	if len(req.Prompt) > videoparams.MaxPromptBytes || videoparams.CheckPrompt(imagePrompt(req.Prompt)) != nil {
 		return "prompt"
 	}
 	return ""
@@ -286,7 +286,11 @@ func (k *torchImage) Run(ctx context.Context, model string, req wire.ImageReques
 	}
 	defer end()
 	emit(0, "loading model")
+	cold, loadStarted := !k.shared.holds(k.sp.Set.Name), time.Now()
 	running, release, err := k.shared.acquire(ctx, k.sp.Set.Name)
+	if err == nil && cold {
+		inference.ReportModelLoad(ctx, time.Since(loadStarted).Milliseconds())
+	}
 	if ctx.Err() != nil {
 		if release != nil {
 			release()
@@ -307,7 +311,24 @@ func (k *torchImage) Run(ctx context.Context, model string, req wire.ImageReques
 			return imageReply(wire.ReplyOutcomeUnavailable, word)
 		}
 	}
-	return k.generate(ctx, running, imagePrompt(req.Prompt), width, height, fp, emit)
+	reply := k.generate(ctx, running, imagePrompt(req.Prompt), width, height, fp, emit)
+	if reply.Outcome != wire.ReplyOutcomeCompleted {
+		return reply
+	}
+	switch running.proofOf(ctx, k.sp.Set.Name) {
+	case proofHeld:
+		return reply
+	case proofWaitEnded:
+		// The picture is dropped; the proof runs on for the next call.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return imageReply(wire.ReplyOutcomeCancelled, "caller")
+		}
+		return imageReply(wire.ReplyOutcomeUnavailable, inference.DamagedPartWord)
+	default:
+		// The picture is dropped, and the launch ends.
+		k.shared.stop(running, k.sp.Set.Name, "the proof of a file its model read failed")
+		return imageReply(wire.ReplyOutcomeUnavailable, inference.DamagedPartWord)
+	}
 }
 
 // admitImageGPU waits while the driver is coming back from a reset, and

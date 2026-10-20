@@ -11,6 +11,7 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
+	"github.com/openabstractions/abstraction-provider-kit/go/videoparams"
 )
 
 // torchReview is the security review of the PyTorch-on-ROCm stack the OA
@@ -622,9 +623,9 @@ func (s TorchModelSet) valid() error {
 		switch {
 		case len(p.Timesteps) == 0 || len(p.Timesteps) > 50 || p.Steps != 0:
 			return errors.New("the PyTorch model set's preset has no timesteps")
-		case s.MaxFrames < 1 || sdcpp.AlignFrames(s.MaxFrames) != s.MaxFrames || s.MaxFrames > sdcpp.MaxVideoFrames:
+		case s.MaxFrames < 1 || sdcpp.AlignFrames(s.MaxFrames) != s.MaxFrames || s.MaxFrames > videoparams.MaxVideoFrames:
 			return fmt.Errorf("the PyTorch model set's %d frames is not 4n+1 within the engine's bound", s.MaxFrames)
-		case s.MaxFPS < 1 || s.MaxFPS > sdcpp.MaxVideoFPS || p.FPS < 1 || p.FPS > s.MaxFPS:
+		case s.MaxFPS < 1 || s.MaxFPS > videoparams.MaxVideoFPS || p.FPS < 1 || p.FPS > s.MaxFPS:
 			return fmt.Errorf("the PyTorch model set's rate %d is outside the engine's bound or below its preset", s.MaxFPS)
 		}
 	}

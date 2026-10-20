@@ -21,7 +21,7 @@ func TestOneEngineServesTwoImageSets(t *testing.T) {
 	engine := &TorchEngine{Python: filepath.Join(state, "venv", "Scripts", "python.exe"), Set: klein,
 		Places: TorchModelPlaces(state, klein), ModelRecord: TorchModelRecord(state, klein), State: filepath.Join(state, "torch"),
 		Beside: &TorchSetPlace{Set: zimage, Places: TorchModelPlaces(state, zimage), ModelRecord: TorchModelRecord(state, zimage)}}
-	h, err := New(Options{Leases: newFakeLeases(), Idle: time.Hour, Image: &ImageOptions{Torch: engine}})
+	h, err := New(Options{Leases: newFakeLeases().client(), Idle: time.Hour, Image: &ImageOptions{Torch: engine}})
 	if err != nil {
 		t.Fatal(err)
 	}

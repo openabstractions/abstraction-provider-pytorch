@@ -24,7 +24,7 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/engineproc"
 	"github.com/openabstractions/abstraction-provider-kit/go/refusal"
 	"github.com/openabstractions/abstraction-provider-kit/go/videoops"
-	res "github.com/openabstractions/abstraction-resource/go/client"
+	res "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	"github.com/openabstractions/abstraction-resource/go/holder"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -34,7 +34,8 @@ import (
 // Options are the provider's lease service and card, its holder timings, its
 // GPU fault handling, and the video and image sets it serves.
 type Options struct {
-	Leases   holder.Leases
+	Leases   res.Leases
+	Table    res.Table
 	Resource string
 	Idle     time.Duration
 	Renew    time.Duration
@@ -201,7 +202,7 @@ func New(options Options) (*Host, error) {
 	var h *Host
 	r, err := holder.New(holder.Options{
 		Admit:  admit,
-		Leases: options.Leases, Resource: options.Resource, Idle: options.Idle,
+		Leases: options.Leases, Table: options.Table, Resource: options.Resource, Idle: options.Idle,
 		Renew: options.Renew, Wait: options.Wait, Now: options.Now,
 		// Each lease is labelled with the model it holds for the person's
 		// Memory view (resource RES-L10). The runtime forwards the work, so

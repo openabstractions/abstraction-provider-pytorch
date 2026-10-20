@@ -1,4 +1,4 @@
-package main
+package pytorchd
 
 import (
 	"bytes"
@@ -133,7 +133,7 @@ var registerWithRuntime = func(ctx context.Context, runtimeProgram, endpoint str
 	return add.Run()
 }
 
-func runDeclare(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runDeclare(parent context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	if wantsHelp(args) {
 		if _, err := io.WriteString(stdout, declareUsage); err != nil {
 			return 1
@@ -226,14 +226,14 @@ func runDeclare(args []string, stdout, stderr io.Writer, getenv func(string) str
 			check = append(check, "--state", c.state)
 		}
 		var said strings.Builder
-		if code := runEngine(check, io.Discard, &said, getenv); code != 0 {
+		if code := runEngine(parent, check, io.Discard, &said, getenv); code != 0 {
 			first, _, _ := strings.Cut(strings.TrimSpace(said.String()), "\n")
 			return fail(code, "the engine for %s is refused: %s", set, strings.TrimPrefix(first, "pytorchd engine check: "))
 		}
 	}
 	spec := c.spec(self)
 	encoded := registration.EncodeRegistrationSpec(&spec)
-	ctx, stop := commandContext()
+	ctx, stop := commandContext(parent)
 	defer stop()
 	if err := registerWithRuntime(ctx, *runtimeProgram, *endpoint, encoded, stdout, stderr); err != nil {
 		var exit *exec.ExitError

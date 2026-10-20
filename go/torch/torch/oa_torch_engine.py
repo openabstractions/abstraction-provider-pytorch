@@ -458,7 +458,7 @@ class Job:
     def __init__(self, header, payload):
         self.id = _job_id(header)
         self.prompt = _prompt(header)
-        # video@1's seed bound (sdcpp.MaxSeed); torch.Generator takes 64 bits.
+        # video@1's seed bound is 2**53; torch.Generator takes 64 bits.
         self.seed = _number(header, "seed", 0, 2**53)
         self.width = _number(header, "width", 16, 4096)
         self.height = _number(header, "height", 16, 4096)

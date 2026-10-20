@@ -47,7 +47,7 @@ func TestLiveTorchImageOnTheCard(t *testing.T) {
 		Places: TorchModelPlaces(state, set), ModelRecord: TorchModelRecord(state, set),
 		State: filepath.Join(state, "torch"), Ready: 10 * time.Minute,
 		MemoryLimit: set.Commit, Sandbox: component.Manifest()}
-	h, err := New(Options{Leases: newFakeLeases(), Idle: time.Minute, Wait: time.Minute,
+	h, err := New(Options{Leases: newFakeLeases().client(), Idle: time.Minute, Wait: time.Minute,
 		Image: &ImageOptions{Model: set.Name, Torch: engine}})
 	if err != nil {
 		t.Fatal(err)

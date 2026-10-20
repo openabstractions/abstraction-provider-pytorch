@@ -15,9 +15,10 @@ import (
 	"strings"
 	"time"
 
+	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
 	"github.com/openabstractions/abstraction-provider-kit/go/videoenc"
+	"github.com/openabstractions/abstraction-provider-kit/go/videoparams"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 )
 
@@ -59,7 +60,7 @@ func (k *torchKind) Bounds() videoBounds { return k.sp.Set.bounds() }
 // shape is the request's measures the dispatch row's known-bad values are
 // checked against: the clip's own token count, latent frames times the
 // 32-pixel patch grid (the seq_len the engine sets).
-func torchShape(p sdcpp.VideoParams) map[string]int64 {
+func torchShape(p videoparams.VideoParams) map[string]int64 {
 	tokens := int64((p.Frames-1)/4+1) * int64(p.Height/32) * int64(p.Width/32)
 	return map[string]int64{"math-attention-tokens": tokens}
 }
@@ -67,10 +68,10 @@ func torchShape(p sdcpp.VideoParams) map[string]int64 {
 // admit refuses a prompt the sd path's bound refuses, and a request whose
 // shape reaches a value the pytorch-rocm dispatch row records as hanging the
 // GPU (resource RES-G5).
-func (k *torchKind) Admit(params sdcpp.VideoParams) (wire.StartOutcome, string) {
+func (k *torchKind) Admit(params videoparams.VideoParams) (wire.StartOutcome, string) {
 	// The sd path's own prompt bound: no control character, U+2028 or U+2029
 	// reaches an engine that may write the prompt into its log.
-	if err := sdcpp.CheckPrompt(params.Prompt); err != nil {
+	if err := videoparams.CheckPrompt(params.Prompt); err != nil {
 		return wire.StartOutcomeUnsupportedFeature, reasonOf(err)
 	}
 	if row, ok := gpufault.DispatchFor(gpufault.EnginePyTorchROCm); ok {
@@ -79,7 +80,7 @@ func (k *torchKind) Admit(params sdcpp.VideoParams) (wire.StartOutcome, string) 
 		}
 	}
 	if params.Width%32 != 0 || params.Height%32 != 0 || (params.Frames-1)%4 != 0 {
-		return wire.StartOutcomeUnsupportedFeature, sdcpp.ReasonVideoBound
+		return wire.StartOutcomeUnsupportedFeature, videoparams.ReasonVideoBound
 	}
 	return wire.StartOutcomeAccepted, ""
 }
@@ -87,7 +88,7 @@ func (k *torchKind) Admit(params sdcpp.VideoParams) (wire.StartOutcome, string) 
 // fingerprint is the model set with its options, the engine (its script's
 // digest and the reviewed stack) and the request's shape; the prompt and
 // seed are not part of it (PYTORCH-T8).
-func (k *torchKind) Fingerprint(p sdcpp.VideoParams) gpufault.Fingerprint {
+func (k *torchKind) Fingerprint(p videoparams.VideoParams) gpufault.Fingerprint {
 	return k.shared.fingerprint(k.v.opts.Model, k.sp,
 		fmt.Sprintf("%dx%dx%d fps%d image=%t", p.Width, p.Height, p.Frames, p.FPS, len(p.InitImage) > 0))
 }
@@ -238,7 +239,36 @@ func (k *torchKind) Run(ctx context.Context, op *videoOp) {
 					// operation is already cancelled.
 					return
 				}
-				k.complete(op, params, frames, m)
+				// The wait for the proof ends with a cancel, the service's
+				// end or the time limit, as the job's own wait does.
+				proofCtx, stopWait := context.WithCancel(ctx)
+				cancelled := make(chan struct{})
+				go func() {
+					select {
+					case <-op.Cancel():
+						close(cancelled)
+					case <-v.Done():
+					case <-deadline.C:
+					case <-proofCtx.Done():
+					}
+					stopWait()
+				}()
+				verdict := running.proofOf(proofCtx, k.sp.Set.Name)
+				stopWait()
+				switch verdict {
+				case proofHeld:
+					k.complete(op, params, frames, m)
+				case proofWaitEnded:
+					select {
+					case <-cancelled:
+						// The operation is cancelled; the frames are dropped.
+					default:
+						v.Finish(op, wire.VideoStateFailed, inference.DamagedPartWord, nil)
+					}
+				default:
+					k.shared.stop(running, k.sp.Set.Name, "the proof of a file its model read failed")
+					v.Finish(op, wire.VideoStateFailed, inference.DamagedPartWord, nil)
+				}
 				return
 			case "cancelled":
 				if !cancelSent {
@@ -277,7 +307,7 @@ func (k *torchKind) Run(ctx context.Context, op *videoOp) {
 // it (INF-G3); the completed video's reason names the encoder that ran. A
 // peak above the leases of the process's resident sets is reported:
 // residency above the estimate stays charged (RES-L2).
-func (k *torchKind) complete(op *videoOp, params sdcpp.VideoParams, frames [][]byte, m torchMessage) {
+func (k *torchKind) complete(op *videoOp, params videoparams.VideoParams, frames [][]byte, m torchMessage) {
 	v := k.v
 	if m.Frames != params.Frames || len(frames) != params.Frames {
 		v.Finish(op, wire.VideoStateFailed, videoEngineResult, nil)
@@ -321,7 +351,7 @@ func encodeFailure(err error) string {
 // state: the hardware H.264 encoder when the machine has one, and
 // Microsoft's software encoder when there is none or the hardware encoder
 // fails.
-func (k *torchKind) encode(params sdcpp.VideoParams, frames [][]byte) ([]byte, videoenc.Encoded, error) {
+func (k *torchKind) encode(params videoparams.VideoParams, frames [][]byte) ([]byte, videoenc.Encoded, error) {
 	dir := filepath.Join(k.shared.engine.State, "encode")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, videoenc.Encoded{}, err

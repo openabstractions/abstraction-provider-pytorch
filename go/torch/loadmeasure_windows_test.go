@@ -17,9 +17,12 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-download/go/archive"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelbytes"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
+	"github.com/openabstractions/abstraction-provider-kit/go/residency"
 	storage "github.com/openabstractions/abstraction-storage/go"
+	lend2 "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend2"
 	"golang.org/x/sys/windows"
 )
 
@@ -30,8 +33,10 @@ import (
 // short GPU run, for the owner's machine.
 //
 //	OA_TORCHLOAD_FILES    PATH=SHA256 entries separated by ";", in load order
-//	OA_TORCHLOAD_MODE     file (a lent file handle) or section (OA fills,
-//	                      proves and lends a sealed section)
+//	OA_TORCHLOAD_MODE     file (a lent file handle), section (OA fills,
+//	                      proves and lends a sealed section) or borrow (a
+//	                      model residency lender in this test holds the
+//	                      files first; each is borrowed by its digest)
 //	OA_TORCHLOAD_COLD     1 drops the files from the file cache first
 //	OA_TORCHLOAD_RECORDS  a span record folder kept between runs (section)
 //	OA_TORCHLOAD_PYTHON   the interpreter with torch on ROCm; default py -3.12
@@ -106,6 +111,16 @@ func TestMeasureModelLoad(t *testing.T) {
 			purge(t, f.path)
 		}
 	}
+	var lender lend2.Lending
+	if mode == "borrow" {
+		var parts measureFiles
+		for i, f := range files {
+			parts = append(parts, residency.Part{Role: fmt.Sprintf("file%d", i), Digest: "sha256:" + f.sha, Length: f.size,
+				Extent: modelfiles.Extent{Path: f.path, Packed: f.size, Length: f.size}})
+		}
+		lender = measureLender(t, parts)
+	}
+	m.Lender = lender
 	child, err := filepath.Abs(filepath.Join("testdata", "loadmeasure", "child.py"))
 	if err != nil {
 		t.Fatal(err)
@@ -191,8 +206,16 @@ func TestMeasureModelLoad(t *testing.T) {
 			}
 			fills = append(fills, time.Since(began).Seconds())
 			arg = uri
+		case "borrow":
+			began := time.Now()
+			uri, err := m.borrowTo(context.Background(), VideoModelFile{Name: filepath.Base(f.path), Size: f.size, SHA256: f.sha}, dup, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fills = append(fills, time.Since(began).Seconds())
+			arg = uri
 		default:
-			t.Fatalf("OA_TORCHLOAD_MODE %q is not file or section", mode)
+			t.Fatalf("OA_TORCHLOAD_MODE %q is not file, section or borrow", mode)
 		}
 		if _, err := io.WriteString(stdin, arg+"\n"); err != nil {
 			t.Fatal(err)
@@ -232,4 +255,71 @@ func purge(t *testing.T, file string) {
 		t.Fatal(err)
 	}
 	windows.CloseHandle(h)
+}
+
+// measureFiles is one manifest of the measured files, as a store would
+// publish them.
+type measureFiles []residency.Part
+
+func (m measureFiles) Parts(_ context.Context, model string) ([]residency.Part, error) {
+	if model != measureManifest {
+		return nil, residency.ErrUnknownModel
+	}
+	return m, nil
+}
+
+func (m measureFiles) ManifestsWith(_ context.Context, digest string) ([]string, error) {
+	for _, p := range m {
+		if p.Digest == digest {
+			return []string{measureManifest}, nil
+		}
+	}
+	return nil, nil
+}
+
+const measureManifest = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+
+// measureLender serves a model residency lender of files on a pipe of this
+// test, lets this test's program borrow them, and has it hold them before
+// the measured load: the lender's fill is not part of the time.
+func measureLender(t *testing.T, parts measureFiles) lend2.Lending {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorize, err := residency.EngineProviders(filepath.Clean(self))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := func(context.Context, string, int64, string) (residency.HoldingLease, error) {
+		return residency.HoldingLease{Lease: "measure", Lost: make(chan struct{}), Release: func() {}}, nil
+	}
+	l := residency.New(residency.Options{Resolver: parts, Hold: hold, Memory: "memory", Authorize: authorize, Logf: t.Logf})
+	t.Cleanup(l.Close)
+	endpoint := fmt.Sprintf(`\\.\pipe\torchload-lender-%d`, os.Getpid())
+	h, err := residency.Listen(endpoint, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Serve(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	c := lend2.NewLendingClient(listen.FrameClient{Endpoint: endpoint}.WithDefaults(time.Hour, residency.MaxFrameBytes))
+	began := time.Now()
+	r, err := c.Lend("", measureManifest, "torchload", []lend2.Delivery{lend2.DeliveryMapping}, nil, "")
+	if err != nil || r.Outcome != lend2.LendOutcomeLent || r.Loan == nil {
+		t.Fatalf("the lender's first fill: %+v, %v", r, err)
+	}
+	t.Logf("the lender held %d files in %.2f s", len(parts), time.Since(began).Seconds())
+	for _, p := range r.Loan.Parts {
+		windows.CloseHandle(windows.Handle(p.Handle))
+	}
+	if r.Ended != nil {
+		windows.CloseHandle(windows.Handle(*r.Ended))
+	}
+	// The first loan stays out until the test ends, so the holding stays.
+	t.Cleanup(func() { windows.CloseHandle(windows.Handle(r.Loan.Lease)) })
+	return c
 }
