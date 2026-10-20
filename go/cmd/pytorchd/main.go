@@ -327,6 +327,9 @@ func joinServeHost(ctx context.Context, stop context.CancelFunc, runDone <-chan 
 const videoInputLimit = 20 << 20
 
 func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	// ctx is the host's lifetime, ended by an interrupt.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	if wantsHelp(args) {
 		if _, err := io.WriteString(stdout, usage); err != nil {
 			return 1
@@ -466,7 +469,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		return fail(1, "%v", err)
 	}
 	lentMemory := modelMemory(filepath.Join(state, "torch", "spans"), *resourceName, leases, logger)
-	packages := modelPackages(*modelStore, logger)
+	packages := modelPackages(ctx, *modelStore, logger)
 	modelArchive := downloadArchive(lentMemory, logger)
 	engine := func(set torch.TorchModelSet, options map[string]string, limit uint64) *torch.TorchEngine {
 		if memoryGiven {
@@ -556,8 +559,6 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		//unchecked: callback has no return path; a failed diagnostic cannot turn a failed call into success
 		fmt.Fprintf(stderr, "pytorchd serve: call: %v\n", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	done := make(chan struct{})
 	go func() { defer close(done); h.Run(ctx) }()
 	gpuDone := make(chan struct{})
@@ -1035,12 +1036,12 @@ func modelMemory(spans, card string, leases *resource.Client, logger *slog.Logge
 // package of is filled from it. A store the runtime has not made yet, or
 // one that cannot be opened, loads every file from where it is held, with
 // one log line.
-func modelPackages(dir string, logger *slog.Logger) *modelpack.Loader {
+func modelPackages(ctx context.Context, dir string, logger *slog.Logger) *modelpack.Loader {
 	if dir == "" {
 		logger.Info("model packages: no model store is named; every model file loads from where it is held")
 		return nil
 	}
-	l, err := modelpack.OpenLoader(dir, modelpack.LoaderOptions{Name: "pytorch", Profile: "pytorch",
+	l, err := modelpack.OpenLoader(dir, modelpack.LoaderOptions{Context: ctx, Name: "pytorch", Profile: "pytorch",
 		Missing: errors.New("no NPU decoding kit is installed"),
 		Logf:    func(format string, args ...any) { logger.Info(fmt.Sprintf(format, args...)) }})
 	if err != nil {

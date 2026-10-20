@@ -77,7 +77,7 @@ func packageFixture(t *testing.T, vouched bool) (*torchFixture, *modelpack.Loade
 		t.Fatal(err)
 	}
 	logs := &packageLog{}
-	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: folders.Catalogue, Logf: logs.logf})
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: t.Context(), Dir: folders.Catalogue, Logf: logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func packageFixture(t *testing.T, vouched bool) (*torchFixture, *modelpack.Loade
 	if err := catalogue.RecordAdmitted(adm, recs, archive, object); err != nil {
 		t.Fatal(err)
 	}
-	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Name: "pytorch", Conditions: mains{}, Logf: logs.logf})
+	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Context: t.Context(), Name: "pytorch", Conditions: mains{}, Logf: logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,11 +170,11 @@ func TestTorchWithoutSectionsRecordsItsHandleReads(t *testing.T) {
 	f := newTorchFixture(t)
 	store := filepath.Join(t.TempDir(), "models")
 	logs := &packageLog{}
-	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: modelpack.Folders(store).Catalogue, Logf: logs.logf})
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: t.Context(), Dir: modelpack.Folders(store).Catalogue, Logf: logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
-	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Name: "pytorch", Conditions: mains{}, Logf: logs.logf})
+	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Context: t.Context(), Name: "pytorch", Conditions: mains{}, Logf: logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
