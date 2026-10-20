@@ -240,6 +240,7 @@ func TestHostCloseReleasesSandboxBeforeSetup(t *testing.T) {
 }
 
 func TestCopiedManifestCannotAdoptAnotherComponentProfile(t *testing.T) {
+	skipLinkedMachinePython(t)
 	owner, err := torchComponent()
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package torch
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	engine "github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
@@ -12,6 +13,9 @@ import (
 // with the provider kit's reader and checks its target family, launcher pin
 // and named folders against the reviewed runtime and the component layout.
 func TestPackageManifestStatesTheComponent(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the committed package manifest is the Windows x64 build")
+	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "package", "oa-engine.json"))
 	if err != nil {
 		t.Fatal(err)

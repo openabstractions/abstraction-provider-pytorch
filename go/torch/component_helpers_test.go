@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
@@ -147,6 +149,33 @@ func pinsOf(home string) (torchRuntime, error) {
 	}
 	return torchRuntime{Release: "test", Python: launcher, Base: base, PythonVersion: strings.TrimSpace(string(out)),
 		SitePackages: "Lib/site-packages", TargetFamily: "gfx-test"}, nil
+}
+
+// skipLinkedMachinePython skips a fixture whose copied CPython folder carries
+// links, as a hosted runner's tool cache does: Setup refuses to copy links.
+func skipLinkedMachinePython(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	base, err := basePython()
+	if err != nil {
+		t.Skipf("no machine CPython: %v", err)
+	}
+	linked := false
+	_ = filepath.WalkDir(filepath.Dir(base), func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			linked = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if linked {
+		t.Skip("this machine's CPython folder carries a link the fixture cannot copy")
+	}
 }
 
 // testComponent is the engine as Setup installs it, once per test binary,

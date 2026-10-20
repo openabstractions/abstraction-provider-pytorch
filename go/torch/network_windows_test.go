@@ -240,6 +240,7 @@ func installWheelComponent(t *testing.T, files map[string]string) (Component, to
 
 // Setup installs without running wheel code or generating bytecode caches.
 func TestSetupRunsNoWheelCode(t *testing.T) {
+	skipLinkedMachinePython(t)
 	engineRuns(t)
 	marker := filepath.Join(t.TempDir(), "pth-ran")
 	c, rt, err := installWheelComponent(t, map[string]string{
@@ -263,6 +264,7 @@ func TestSetupRunsNoWheelCode(t *testing.T) {
 // program a wheel carried runs outside the sandbox. The planted launcher is
 // this test binary, which records beside itself that it ran.
 func TestWheelCannotReplaceTheVenvInterpreter(t *testing.T) {
+	skipLinkedMachinePython(t)
 	engineRuns(t)
 	exe, err := os.Executable()
 	if err != nil {
